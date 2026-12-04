@@ -1,0 +1,26 @@
+//! URL routing: maps paths to handlers and adds shared middleware.
+
+use std::path::Path;
+
+use axum::Router;
+use axum::routing::get;
+use tower_http::services::ServeDir;
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
+
+use crate::AppState;
+use crate::handlers::health;
+
+/// Builds the application router. `static_dir` holds the CSS and
+/// JavaScript files served under `/static`.
+pub fn router(state: AppState, static_dir: &Path) -> Router {
+    Router::new()
+        .route("/health", get(health::health))
+        .nest_service("/static", ServeDir::new(static_dir))
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
+        .with_state(state)
+}

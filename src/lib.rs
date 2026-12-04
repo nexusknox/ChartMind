@@ -3,3 +3,22 @@
 
 pub mod config;
 pub mod db;
+pub mod handlers;
+pub mod routes;
+
+use std::sync::Arc;
+
+use sqlx::SqlitePool;
+
+use crate::config::Config;
+
+/// Shared state handed to every request handler.
+///
+/// Axum clones this for each request. `SqlitePool` is already a cheap,
+/// reference-counted handle; `Config` is wrapped in `Arc` so cloning the
+/// state copies a pointer instead of every configuration string.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: SqlitePool,
+    pub config: Arc<Config>,
+}
