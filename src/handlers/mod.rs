@@ -2,3 +2,4 @@
 //! and delegates real work to services (added in later phases).
 
 pub mod health;
+pub mod home;

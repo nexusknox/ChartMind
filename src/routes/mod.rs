@@ -9,14 +9,16 @@ use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use crate::AppState;
-use crate::handlers::health;
+use crate::handlers::{health, home};
 
 /// Builds the application router. `static_dir` holds the CSS and
 /// JavaScript files served under `/static`.
 pub fn router(state: AppState, static_dir: &Path) -> Router {
     Router::new()
+        .route("/", get(home::index))
         .route("/health", get(health::health))
         .nest_service("/static", ServeDir::new(static_dir))
+        .fallback(home::not_found)
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))

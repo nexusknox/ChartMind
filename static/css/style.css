@@ -28,3 +28,64 @@ a { color: var(--accent); }
   margin: 0 auto;
   padding: 0 16px;
 }
+
+.site-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 14px 0;
+}
+.header-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+
+.logo {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: none;
+  letter-spacing: -0.01em;
+}
+.logo span { color: var(--accent); }
+
+.nav { display: flex; gap: 18px; font-size: 0.95rem; }
+.nav a { color: var(--muted); text-decoration: none; }
+.nav a:hover, .nav a[aria-current="page"] { color: var(--text); }
+
+main { padding-top: 32px; padding-bottom: 48px; }
+
+.hero { max-width: 720px; margin-bottom: 32px; }
+.hero h1 { font-size: clamp(1.7rem, 4vw, 2.4rem); line-height: 1.2; margin: 0 0 12px; }
+.lead { font-size: 1.1rem; color: var(--muted); margin: 0; }
+
+.features {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px;
+}
+.card h2 { font-size: 1.05rem; margin: 0 0 6px; }
+.card p { margin: 0; color: var(--muted); }
+
+.notice {
+  margin-top: 24px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--warn);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.error-card h1 { font-size: 1.4rem; margin: 0 0 8px; }
+.error-card p + p { margin-top: 12px; }
+.muted { color: var(--muted); }
+
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 18px 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
