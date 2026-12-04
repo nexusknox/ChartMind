@@ -1,0 +1,310 @@
+//! Application configuration, read from environment variables.
+//!
+//! `main` loads a `.env` file into the environment first (via `dotenvy`),
+//! then calls [`Config::from_env`]. Every problem is collected and reported
+//! together so a misconfigured `.env` can be fixed in one go.
+
+use std::fmt;
+
+use url::Url;
+
+/// Upload size limits accepted for `MAX_UPLOAD_SIZE_MB`.
+const MIN_UPLOAD_MB: u64 = 1;
+const MAX_UPLOAD_MB: u64 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppEnv {
+    Development,
+    Production,
+}
+
+impl AppEnv {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AppEnv::Development => "development",
+            AppEnv::Production => "production",
+        }
+    }
+}
+
+/// A secret value (such as an API key) that never appears in logs.
+///
+/// The derived `Debug` would print the contents, so `Debug` is implemented
+/// by hand to print a placeholder instead. Reading the value requires an
+/// explicit call to [`Secret::expose`], which makes every use easy to find.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret([redacted])")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub app_env: AppEnv,
+    pub host: String,
+    pub port: u16,
+    /// SQLx connection URL, e.g. `sqlite://chartmind.db`.
+    pub database_url: String,
+    /// Needed for AI chart analysis (a later phase). Optional for now so the
+    /// application can run locally without an OpenAI account.
+    pub openai_api_key: Option<Secret>,
+    pub openai_model: String,
+    pub binance_rest_url: Url,
+    pub binance_ws_url: Url,
+    pub max_upload_size_mb: u64,
+}
+
+/// All configuration problems found, one per line.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid configuration:\n  - {}", .problems.join("\n  - "))]
+pub struct ConfigError {
+    pub problems: Vec<String>,
+}
+
+impl Config {
+    /// Reads configuration from the process environment.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Builds a config from any key/value lookup.
+    ///
+    /// Tests pass a closure over a map instead of mutating the real process
+    /// environment, which is `unsafe` in Rust 2024 because other threads
+    /// may be reading it at the same time.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let mut problems = Vec::new();
+        let get = |key: &str| {
+            lookup(key)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let mut required = |key: &str| {
+            let value = get(key);
+            if value.is_none() {
+                problems.push(format!("{key} is required (see .env.example)"));
+            }
+            value
+        };
+
+        let host = required("APP_HOST");
+        let port_raw = required("APP_PORT");
+        let database_url = required("DATABASE_URL");
+
+        let app_env = match get("APP_ENV").as_deref() {
+            None | Some("development") => AppEnv::Development,
+            Some("production") => AppEnv::Production,
+            Some(other) => {
+                problems.push(format!(
+                    "APP_ENV must be \"development\" or \"production\", got {other:?}"
+                ));
+                AppEnv::Development
+            }
+        };
+
+        let port = port_raw.and_then(|raw| match raw.parse::<u16>() {
+            Ok(p) if p != 0 => Some(p),
+            _ => {
+                problems.push(format!(
+                    "APP_PORT must be a number between 1 and 65535, got {raw:?}"
+                ));
+                None
+            }
+        });
+
+        // A "let chain" (Rust 2024): the condition only runs if the pattern matches.
+        if let Some(url) = &database_url
+            && !url.starts_with("sqlite:")
+        {
+            problems.push(format!(
+                "DATABASE_URL must be a SQLite URL such as sqlite://chartmind.db, got {url:?}"
+            ));
+        }
+
+        let binance_rest_url = parse_url(
+            &mut problems,
+            "BINANCE_REST_URL",
+            get("BINANCE_REST_URL"),
+            "https://api.binance.com",
+            &["https"],
+        );
+        let binance_ws_url = parse_url(
+            &mut problems,
+            "BINANCE_WS_URL",
+            get("BINANCE_WS_URL"),
+            "wss://stream.binance.com:9443/ws",
+            &["wss"],
+        );
+
+        let max_upload_size_mb = match get("MAX_UPLOAD_SIZE_MB") {
+            None => 10,
+            Some(raw) => match raw.parse::<u64>() {
+                Ok(mb) if (MIN_UPLOAD_MB..=MAX_UPLOAD_MB).contains(&mb) => mb,
+                _ => {
+                    problems.push(format!(
+                        "MAX_UPLOAD_SIZE_MB must be a whole number from {MIN_UPLOAD_MB} to {MAX_UPLOAD_MB}, got {raw:?}"
+                    ));
+                    10
+                }
+            },
+        };
+
+        // `match` on a tuple of Options: only when every required value is
+        // present (and no problems were found) do we build the Config.
+        match (host, port, database_url, binance_rest_url, binance_ws_url) {
+            (Some(host), Some(port), Some(database_url), Some(rest), Some(ws))
+                if problems.is_empty() =>
+            {
+                Ok(Config {
+                    app_env,
+                    host,
+                    port,
+                    database_url,
+                    openai_api_key: get("OPENAI_API_KEY").map(Secret),
+                    openai_model: get("OPENAI_MODEL").unwrap_or_else(|| "gpt-4.1-mini".into()),
+                    binance_rest_url: rest,
+                    binance_ws_url: ws,
+                    max_upload_size_mb,
+                })
+            }
+            _ => Err(ConfigError { problems }),
+        }
+    }
+
+    /// `host:port` for display in logs.
+    pub fn listen_addr(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+fn parse_url(
+    problems: &mut Vec<String>,
+    key: &str,
+    value: Option<String>,
+    default: &str,
+    schemes: &[&str],
+) -> Option<Url> {
+    let raw = value.unwrap_or_else(|| default.to_owned());
+    match Url::parse(&raw) {
+        Ok(url) if schemes.contains(&url.scheme()) => Some(url),
+        _ => {
+            problems.push(format!(
+                "{key} must be a {} URL, got {raw:?}",
+                schemes.join("/")
+            ));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const MINIMAL: &[(&str, &str)] = &[
+        ("APP_HOST", "127.0.0.1"),
+        ("APP_PORT", "3000"),
+        ("DATABASE_URL", "sqlite://chartmind.db"),
+    ];
+
+    fn config_from(pairs: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let map: HashMap<&str, &str> = pairs.iter().copied().collect();
+        Config::from_lookup(|key| map.get(key).map(|v| v.to_string()))
+    }
+
+    fn with(extra: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+        let mut pairs = MINIMAL.to_vec();
+        pairs.extend_from_slice(extra);
+        pairs
+    }
+
+    #[test]
+    fn minimal_config_uses_defaults() {
+        let cfg = config_from(MINIMAL).unwrap();
+        assert_eq!(cfg.app_env, AppEnv::Development);
+        assert_eq!(cfg.listen_addr(), "127.0.0.1:3000");
+        assert_eq!(cfg.openai_model, "gpt-4.1-mini");
+        assert!(cfg.openai_api_key.is_none());
+        assert_eq!(cfg.binance_rest_url.as_str(), "https://api.binance.com/");
+        assert_eq!(cfg.binance_ws_url.scheme(), "wss");
+        assert_eq!(cfg.max_upload_size_mb, 10);
+    }
+
+    #[test]
+    fn example_file_values_are_valid() {
+        let cfg = config_from(&with(&[
+            ("APP_ENV", "production"),
+            ("OPENAI_API_KEY", "sk-test"),
+            ("OPENAI_MODEL", "gpt-4.1"),
+            ("BINANCE_REST_URL", "https://api.binance.com"),
+            ("BINANCE_WS_URL", "wss://stream.binance.com:9443/ws"),
+            ("MAX_UPLOAD_SIZE_MB", "25"),
+        ]))
+        .unwrap();
+        assert_eq!(cfg.app_env, AppEnv::Production);
+        assert_eq!(cfg.openai_api_key.unwrap().expose(), "sk-test");
+        assert_eq!(cfg.max_upload_size_mb, 25);
+    }
+
+    #[test]
+    fn reports_all_missing_required_values() {
+        let err = config_from(&[]).unwrap_err();
+        assert_eq!(err.problems.len(), 3, "{err}");
+        let text = err.to_string();
+        for key in ["APP_HOST", "APP_PORT", "DATABASE_URL"] {
+            assert!(text.contains(key), "missing {key} in: {text}");
+        }
+    }
+
+    #[test]
+    fn blank_values_count_as_missing() {
+        let err = config_from(&[
+            ("APP_HOST", "  "),
+            ("APP_PORT", "3000"),
+            ("DATABASE_URL", "sqlite://x.db"),
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("APP_HOST is required"));
+    }
+
+    #[test]
+    fn rejects_invalid_values() {
+        let cases: &[(&str, &str)] = &[
+            ("APP_ENV", "staging"),
+            ("APP_PORT", "0"),
+            ("APP_PORT", "http"),
+            ("DATABASE_URL", "postgres://localhost/db"),
+            ("BINANCE_REST_URL", "not a url"),
+            ("BINANCE_REST_URL", "http://api.binance.com"),
+            ("BINANCE_WS_URL", "https://stream.binance.com"),
+            ("MAX_UPLOAD_SIZE_MB", "0"),
+            ("MAX_UPLOAD_SIZE_MB", "51"),
+            ("MAX_UPLOAD_SIZE_MB", "ten"),
+        ];
+        for &(key, value) in cases {
+            let mut pairs: Vec<(&str, &str)> =
+                MINIMAL.iter().copied().filter(|(k, _)| *k != key).collect();
+            pairs.push((key, value));
+            let err = config_from(&pairs).expect_err(&format!("{key}={value} should be rejected"));
+            assert!(err.to_string().contains(key), "{err}");
+        }
+    }
+
+    #[test]
+    fn api_key_is_redacted_in_debug_output() {
+        let cfg = config_from(&with(&[("OPENAI_API_KEY", "sk-super-secret")])).unwrap();
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains("sk-super-secret"), "{debug}");
+        assert!(debug.contains("[redacted]"));
+    }
+}
