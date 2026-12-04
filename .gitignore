@@ -1,0 +1,13 @@
+# Build output
+/target
+
+# Local configuration and secrets
+.env
+
+# SQLite databases and WAL files
+*.db
+*.db-shm
+*.db-wal
+
+# User uploads (added in a later phase)
+/uploads/
