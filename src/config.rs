@@ -5,6 +5,7 @@
 //! together so a misconfigured `.env` can be fixed in one go.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use url::Url;
 
@@ -54,13 +55,20 @@ pub struct Config {
     pub port: u16,
     /// SQLx connection URL, e.g. `sqlite://chartmind.db`.
     pub database_url: String,
-    /// Needed for AI chart analysis (a later phase). Optional for now so the
-    /// application can run locally without an OpenAI account.
+    /// Needed for AI chart analysis. Optional so the rest of the
+    /// application (accounts, uploads, later market data) can run without an
+    /// OpenAI account; the upload page explains when analysis is unavailable.
     pub openai_api_key: Option<Secret>,
     pub openai_model: String,
+    /// Base URL of the OpenAI API, e.g. `https://api.openai.com/v1`. Plain
+    /// `http` is only accepted for a local server, such as a test double.
+    pub openai_base_url: Url,
     pub binance_rest_url: Url,
     pub binance_ws_url: Url,
     pub max_upload_size_mb: u64,
+    /// Directory where uploaded chart images are stored. It is never served
+    /// directly; images are sent by a handler that checks ownership.
+    pub upload_dir: PathBuf,
 }
 
 /// All configuration problems found, one per line.
@@ -145,6 +153,25 @@ impl Config {
             &["wss"],
         );
 
+        let openai_base_url = parse_url(
+            &mut problems,
+            "OPENAI_BASE_URL",
+            get("OPENAI_BASE_URL"),
+            "https://api.openai.com/v1",
+            &["https", "http"],
+        )
+        .and_then(|url| {
+            let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            if url.scheme() == "http" && !local {
+                problems.push(format!(
+                    "OPENAI_BASE_URL must use https (http is only allowed for localhost), got \"{url}\""
+                ));
+                None
+            } else {
+                Some(url)
+            }
+        });
+
         let max_upload_size_mb = match get("MAX_UPLOAD_SIZE_MB") {
             None => 10,
             Some(raw) => match raw.parse::<u64>() {
@@ -160,22 +187,34 @@ impl Config {
 
         // `match` on a tuple of Options: only when every required value is
         // present (and no problems were found) do we build the Config.
-        match (host, port, database_url, binance_rest_url, binance_ws_url) {
-            (Some(host), Some(port), Some(database_url), Some(rest), Some(ws))
-                if problems.is_empty() =>
-            {
-                Ok(Config {
-                    app_env,
-                    host,
-                    port,
-                    database_url,
-                    openai_api_key: get("OPENAI_API_KEY").map(Secret),
-                    openai_model: get("OPENAI_MODEL").unwrap_or_else(|| "gpt-4.1-mini".into()),
-                    binance_rest_url: rest,
-                    binance_ws_url: ws,
-                    max_upload_size_mb,
-                })
-            }
+        match (
+            host,
+            port,
+            database_url,
+            binance_rest_url,
+            binance_ws_url,
+            openai_base_url,
+        ) {
+            (
+                Some(host),
+                Some(port),
+                Some(database_url),
+                Some(rest),
+                Some(ws),
+                Some(openai_url),
+            ) if problems.is_empty() => Ok(Config {
+                app_env,
+                host,
+                port,
+                database_url,
+                openai_api_key: get("OPENAI_API_KEY").map(Secret),
+                openai_model: get("OPENAI_MODEL").unwrap_or_else(|| "gpt-4.1-mini".into()),
+                openai_base_url: openai_url,
+                binance_rest_url: rest,
+                binance_ws_url: ws,
+                max_upload_size_mb,
+                upload_dir: PathBuf::from(get("UPLOAD_DIR").unwrap_or_else(|| "uploads".into())),
+            }),
             _ => Err(ConfigError { problems }),
         }
     }
@@ -183,6 +222,11 @@ impl Config {
     /// `host:port` for display in logs.
     pub fn listen_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    /// The upload limit in bytes.
+    pub fn max_upload_bytes(&self) -> usize {
+        (self.max_upload_size_mb * 1024 * 1024) as usize
     }
 
     /// Production deployments are expected to run behind HTTPS, so cookies
@@ -244,6 +288,18 @@ mod tests {
         assert_eq!(cfg.binance_rest_url.as_str(), "https://api.binance.com/");
         assert_eq!(cfg.binance_ws_url.scheme(), "wss");
         assert_eq!(cfg.max_upload_size_mb, 10);
+        assert_eq!(cfg.max_upload_bytes(), 10 * 1024 * 1024);
+        assert_eq!(cfg.openai_base_url.as_str(), "https://api.openai.com/v1");
+        assert_eq!(cfg.upload_dir, PathBuf::from("uploads"));
+    }
+
+    #[test]
+    fn openai_base_url_allows_http_only_for_localhost() {
+        let cfg = config_from(&with(&[("OPENAI_BASE_URL", "http://127.0.0.1:9999/v1")])).unwrap();
+        assert_eq!(cfg.openai_base_url.port(), Some(9999));
+        let err =
+            config_from(&with(&[("OPENAI_BASE_URL", "http://api.openai.com/v1")])).unwrap_err();
+        assert!(err.to_string().contains("OPENAI_BASE_URL"), "{err}");
     }
 
     #[test]
@@ -296,6 +352,7 @@ mod tests {
             ("MAX_UPLOAD_SIZE_MB", "0"),
             ("MAX_UPLOAD_SIZE_MB", "51"),
             ("MAX_UPLOAD_SIZE_MB", "ten"),
+            ("OPENAI_BASE_URL", "ftp://api.openai.com"),
         ];
         for &(key, value) in cases {
             let mut pairs: Vec<(&str, &str)> =
