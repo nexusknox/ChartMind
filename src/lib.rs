@@ -1,6 +1,7 @@
 //! ChartMind: AI-assisted technical analysis for chart screenshots and
 //! market data. It explains charts; it never places trades.
 
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;

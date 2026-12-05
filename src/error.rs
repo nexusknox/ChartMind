@@ -16,6 +16,11 @@ pub enum AppError {
     Database(#[from] sqlx::Error),
     #[error("template error: {0}")]
     Template(#[from] askama::Error),
+    /// A form arrived without a valid CSRF token.
+    #[error("invalid CSRF token")]
+    Csrf,
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 /// Implementing `IntoResponse` lets handlers return `Result<_, AppError>`.
@@ -27,7 +32,14 @@ impl IntoResponse for AppError {
                 StatusCode::NOT_FOUND,
                 "The page you are looking for does not exist.",
             ),
-            AppError::Database(_) | AppError::Template(_) => {
+            AppError::Csrf => {
+                tracing::warn!("rejected form with missing or invalid CSRF token");
+                error_page(
+                    StatusCode::FORBIDDEN,
+                    "This form has expired. Go back, reload the page and try again.",
+                )
+            }
+            AppError::Database(_) | AppError::Template(_) | AppError::Internal(_) => {
                 tracing::error!(error = %self, "request failed");
                 error_page(
                     StatusCode::INTERNAL_SERVER_ERROR,

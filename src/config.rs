@@ -184,6 +184,12 @@ impl Config {
     pub fn listen_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
+
+    /// Production deployments are expected to run behind HTTPS, so cookies
+    /// are marked `Secure` there.
+    pub fn is_production(&self) -> bool {
+        self.app_env == AppEnv::Production
+    }
 }
 
 fn parse_url(
