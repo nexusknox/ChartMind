@@ -601,3 +601,269 @@ async fn uploads_work_without_an_api_key() {
     assert!(!page.body.contains("Analyse chart"));
     client.cleanup().await;
 }
+
+// ---------------------------------------------------------------------------
+// Follow-up conversation
+
+impl Client {
+    async fn ask_with_token(&mut self, chart_id: i64, token: &str, question: &str) -> Response {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf_token", token)
+            .append_pair("question", question)
+            .finish();
+        self.post_form(&format!("/charts/{chart_id}/messages"), body)
+            .await
+    }
+
+    async fn ask(&mut self, chart_id: i64, question: &str) -> Response {
+        let token = self.csrf(&format!("/charts/{chart_id}")).await;
+        self.ask_with_token(chart_id, &token, question).await
+    }
+
+    async fn message_count(&self) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM chart_messages")
+            .fetch_one(&self.db)
+            .await
+            .unwrap()
+    }
+}
+
+/// A fresh app with one analysed chart (id 1) owned by owner@example.com.
+async fn analysed_chart(name: &str) -> (MockOpenAi, Client) {
+    let mock = MockOpenAi::default();
+    let url = mock.start().await;
+    mock.reply_analysis(analysis_reply());
+    let mut client = Client::new(name, Some(url)).await;
+    client.register("owner@example.com").await;
+    assert_eq!(
+        client.upload("chart.png", PNG).await.status,
+        StatusCode::SEE_OTHER
+    );
+    (mock, client)
+}
+
+#[tokio::test]
+async fn follow_up_questions_use_the_chart_and_are_saved() {
+    let (mock, mut client) = analysed_chart("chat").await;
+
+    let page = client.get("/charts/1").await;
+    assert!(page.body.contains("Ask about this chart"));
+    assert!(page.body.contains("Could this be a double top instead?"));
+
+    mock.reply(
+        200,
+        completion("The swing highs step up:\n- first\n- second"),
+        None,
+    );
+    let res = client.ask(1, "Why is this bullish?").await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    assert_eq!(res.location.as_deref(), Some("/charts/1#conversation-end"));
+
+    // The question was sent with the image, the initial analysis and the
+    // tutor instructions, as plain text (no structured output).
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    let (auth, body) = &requests[1];
+    assert_eq!(auth, &format!("Bearer {API_KEY}"));
+    assert!(body.get("response_format").is_none());
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("technical analysis tutor")
+    );
+    let context = &messages[1]["content"];
+    assert!(
+        context[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("An uptrend with a recent bullish break of structure.")
+    );
+    assert!(
+        context[1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert_eq!(messages[2]["role"], "user");
+    assert_eq!(messages[2]["content"], "Why is this bullish?");
+
+    let page = client.get("/charts/1").await;
+    assert!(page.body.contains("Why is this bullish?"));
+    assert!(
+        page.body
+            .contains("The swing highs step up:\n- first\n- second")
+    );
+    let list = client.get("/charts").await;
+    assert!(list.body.contains("1 question asked"), "{}", list.body);
+
+    // The second question carries the first exchange as history.
+    mock.reply(200, completion("Look at the right third."), None);
+    let res = client.ask(1, "Where is the break of structure?").await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let requests = mock.requests();
+    let messages = requests[2].1["messages"].as_array().unwrap().clone();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].clone()).collect();
+    assert_eq!(roles, ["system", "user", "user", "assistant", "user"]);
+    assert_eq!(
+        messages[3]["content"],
+        "The swing highs step up:\n- first\n- second"
+    );
+    assert_eq!(messages[4]["content"], "Where is the break of structure?");
+
+    assert_eq!(client.message_count().await, 4);
+    let list = client.get("/charts").await;
+    assert!(list.body.contains("2 questions asked"));
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn conversations_are_private_to_the_chart_owner() {
+    let (mock, mut owner) = analysed_chart("chat-owner").await;
+    mock.reply(200, completion("Private answer."), None);
+    owner.ask(1, "Private question?").await;
+
+    let mut other = owner.other_browser();
+    other.register("other@example.com").await;
+    let token = other.csrf("/charts/new").await;
+    let res = other.ask_with_token(1, &token, "Let me in?").await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let page = other.get("/charts/1").await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    assert!(!page.body.contains("Private answer."));
+
+    assert_eq!(mock.requests().len(), 2, "no request for the other user");
+    assert_eq!(owner.message_count().await, 2);
+    owner.cleanup().await;
+}
+
+#[tokio::test]
+async fn invalid_questions_are_rejected_before_calling_openai() {
+    let (mock, mut client) = analysed_chart("chat-invalid").await;
+
+    let res = client.ask(1, "   ").await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("Type a question about the chart."));
+
+    let res = client.ask(1, &"a".repeat(2001)).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("at most 2000 characters"));
+
+    let res = client.ask_with_token(1, &"0".repeat(64), "Why?").await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let token = client.csrf("/charts/1").await;
+    let res = client.ask_with_token(2, &token, "Unknown chart?").await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    assert_eq!(mock.requests().len(), 1, "only the initial analysis");
+    assert_eq!(client.message_count().await, 0);
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn questions_need_an_analysed_chart_and_an_api_key() {
+    // Analysis fails (both attempts), so there is nothing to discuss yet.
+    let mock = MockOpenAi::default();
+    let url = mock.start().await;
+    mock.reply(400, json!({"error": {"code": null}}), None);
+    let mut client = Client::new("chat-unanalysed", Some(url)).await;
+    client.register("owner@example.com").await;
+    client.upload("c.png", PNG).await;
+    let page = client.get("/charts/1").await;
+    assert!(page.body.contains("once the chart has been analysed"));
+    let res = client.ask(1, "Why?").await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert_eq!(mock.requests().len(), 1);
+    client.cleanup().await;
+
+    let mut client = Client::new("chat-nokey", None).await;
+    client.register("owner@example.com").await;
+    client.upload("c.png", PNG).await;
+    let page = client.get("/charts/1").await;
+    assert!(page.body.contains("Questions are unavailable"));
+    let res = client.ask(1, "Why?").await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(client.message_count().await, 0);
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn failed_answers_keep_the_question_and_store_nothing() {
+    let (mock, mut client) = analysed_chart("chat-fail").await;
+    mock.reply(400, json!({"error": {"code": "invalid_request"}}), None);
+
+    let res = client.ask(1, "Is <this> a double top?").await;
+    assert_eq!(res.status, StatusCode::BAD_GATEWAY);
+    assert!(res.body.contains("could not process this question"));
+    // The question is put back in the form, escaped.
+    assert!(
+        res.body.contains("Is &#60;this&#62; a double top?")
+            || res.body.contains("Is &lt;this&gt; a double top?"),
+        "{}",
+        res.body
+    );
+    assert!(!res.body.contains(API_KEY));
+    assert_eq!(client.message_count().await, 0);
+
+    // A cut-off answer is not stored either.
+    let mut truncated = completion("Partial");
+    truncated["choices"][0]["finish_reason"] = json!("length");
+    mock.reply(200, truncated, None);
+    let res = client.ask(1, "Explain again?").await;
+    assert_eq!(res.status, StatusCode::BAD_GATEWAY);
+    assert!(res.body.contains("incomplete answer"));
+    assert_eq!(client.message_count().await, 0);
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn answers_are_html_escaped() {
+    let (mock, mut client) = analysed_chart("chat-escape").await;
+    mock.reply(200, completion("<script>alert(1)</script>"), None);
+    client.ask(1, "<img src=x onerror=alert(2)>").await;
+
+    let page = client.get("/charts/1").await;
+    assert!(!page.body.contains("<script>alert(1)</script>"));
+    assert!(!page.body.contains("<img src=x"));
+    assert!(page.body.contains("alert(1)"));
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn long_conversations_send_only_recent_history() {
+    let (mock, mut client) = analysed_chart("chat-history").await;
+    for i in 0..20 {
+        chartmind::models::conversation::add_exchange(
+            &client.db,
+            1,
+            1,
+            &format!("question {i}"),
+            &format!("answer {i}"),
+        )
+        .await
+        .unwrap();
+    }
+
+    mock.reply(200, completion("Recent answer."), None);
+    let res = client.ask(1, "And now?").await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+
+    let requests = mock.requests();
+    let messages = requests[1].1["messages"].as_array().unwrap().clone();
+    // System, chart context, 12 recent messages, the new question.
+    assert_eq!(messages.len(), 15);
+    let context = messages[1]["content"][0]["text"].as_str().unwrap();
+    assert!(context.contains("28 earlier messages"), "{context}");
+    assert_eq!(messages[2]["content"], "question 14");
+    assert_eq!(messages[13]["content"], "answer 19");
+    assert_eq!(messages[14]["content"], "And now?");
+
+    // Everything is still stored and shown.
+    assert_eq!(client.message_count().await, 42);
+    let page = client.get("/charts/1").await;
+    assert!(page.body.contains("question 0") && page.body.contains("Recent answer."));
+    client.cleanup().await;
+}
