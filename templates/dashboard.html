@@ -9,9 +9,15 @@
 <section class="features" aria-label="Tools">
   {% for tool in tools %}
   <article class="card tool">
+    {% if let Some(href) = tool.href %}
+    <h2><a href="{{ href }}">{{ tool.name }}</a></h2>
+    <p>{{ tool.description }}</p>
+    <p><a class="button secondary" href="{{ href }}">Open</a></p>
+    {% else %}
     <h2>{{ tool.name }}</h2>
     <p>{{ tool.description }}</p>
     <p class="status">Coming in a later stage</p>
+    {% endif %}
   </article>
   {% endfor %}
 </section>

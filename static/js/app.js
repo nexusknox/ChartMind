@@ -7,4 +7,23 @@ document.addEventListener("DOMContentLoaded", function () {
       links[i].setAttribute("aria-current", "page");
     }
   }
+
+  // Forms that take a while (chart upload and analysis): disable the
+  // button after submitting so it is not sent twice, and say what is
+  // happening.
+  var busyForms = document.querySelectorAll("form[data-busy-text]");
+  for (var j = 0; j < busyForms.length; j++) {
+    busyForms[j].addEventListener("submit", function (event) {
+      var form = event.currentTarget;
+      var button = form.querySelector("button[type=submit]");
+      if (button) {
+        button.disabled = true;
+      }
+      var message = form.querySelector(".busy-message");
+      if (message) {
+        message.textContent = form.getAttribute("data-busy-text");
+        message.hidden = false;
+      }
+    });
+  }
 });

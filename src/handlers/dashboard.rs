@@ -7,37 +7,44 @@ use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
 use crate::handlers::Nav;
 
-/// One entry on the dashboard. The tools themselves are built in later
-/// stages; until then each card says so instead of linking to a dead page.
+/// One entry on the dashboard. Tools built in later stages have no link
+/// yet; their cards say so instead of linking to a dead page.
 struct Tool {
     name: &'static str,
     description: &'static str,
+    href: Option<&'static str>,
 }
 
 const TOOLS: &[Tool] = &[
     Tool {
         name: "Chart analysis",
         description: "Upload a chart screenshot and get an explanation of its structure and patterns.",
+        href: Some("/charts/new"),
     },
     Tool {
         name: "Previous uploads",
         description: "Revisit charts you have uploaded and their analyses.",
+        href: Some("/charts"),
     },
     Tool {
         name: "Chart conversations",
         description: "Ask follow-up questions about any of your charts.",
+        href: None,
     },
     Tool {
         name: "Market monitoring",
         description: "Watch BTC, ETH and SOL markets for chosen patterns.",
+        href: None,
     },
     Tool {
         name: "Custom patterns",
         description: "Define your own conditions to watch for.",
+        href: None,
     },
     Tool {
         name: "Alerts",
         description: "See when a monitored pattern or condition occurs.",
+        href: None,
     },
 ];
 

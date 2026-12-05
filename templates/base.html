@@ -15,6 +15,7 @@
         <a href="/">Home</a>
         {% if let Some(email) = nav.email %}
         <a href="/dashboard">Dashboard</a>
+        <a href="/charts">Charts</a>
         <span class="nav-user" title="Signed in as {{ email }}">{{ email }}</span>
         <form class="inline-form" method="post" action="/logout">
           <input type="hidden" name="csrf_token" value="{{ nav.csrf_token }}">
