@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head">
+  <h1>Dashboard</h1>
+  <p class="muted">Signed in as {{ email }}.</p>
+</section>
+
+<section class="features" aria-label="Tools">
+  {% for tool in tools %}
+  <article class="card tool">
+    <h2>{{ tool.name }}</h2>
+    <p>{{ tool.description }}</p>
+    <p class="status">Coming in a later stage</p>
+  </article>
+  {% endfor %}
+</section>
+
+<p class="notice">
+  ChartMind is for learning and analysis only. Nothing here is financial advice, and ChartMind never places trades.
+</p>
+{% endblock %}

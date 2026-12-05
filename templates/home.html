@@ -7,6 +7,14 @@
     ChartMind explains market structure, swing points and chart patterns in plain language,
     shows its evidence, and tells you when a screenshot isn&rsquo;t clear enough to be sure.
   </p>
+  <p class="hero-actions">
+    {% if signed_in %}
+    <a class="button" href="/dashboard">Go to your dashboard</a>
+    {% else %}
+    <a class="button" href="/register">Create a free account</a>
+    <a class="button secondary" href="/login">Log in</a>
+    {% endif %}
+  </p>
 </section>
 
 <section class="features" aria-label="Planned features">

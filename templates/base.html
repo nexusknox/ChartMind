@@ -13,6 +13,17 @@
       <a class="logo" href="/">Chart<span>Mind</span></a>
       <nav class="nav" aria-label="Main">
         <a href="/">Home</a>
+        {% if let Some(email) = nav.email %}
+        <a href="/dashboard">Dashboard</a>
+        <span class="nav-user" title="Signed in as {{ email }}">{{ email }}</span>
+        <form class="inline-form" method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ nav.csrf_token }}">
+          <button type="submit" class="link-button">Log out</button>
+        </form>
+        {% else if nav.account_links %}
+        <a href="/login">Log in</a>
+        <a href="/register" class="nav-cta">Register</a>
+        {% endif %}
       </nav>
     </div>
   </header>

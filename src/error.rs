@@ -4,6 +4,8 @@ use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
+use crate::handlers::Nav;
+
 /// Errors a handler can return.
 ///
 /// `#[from]` (from `thiserror`) generates `From` conversions, so a handler
@@ -54,6 +56,7 @@ impl IntoResponse for AppError {
 #[template(path = "error.html")]
 struct ErrorTemplate<'a> {
     title: &'a str,
+    nav: Nav,
     status: u16,
     message: &'a str,
 }
@@ -63,6 +66,7 @@ struct ErrorTemplate<'a> {
 pub fn error_page(status: StatusCode, message: &str) -> Response {
     let page = ErrorTemplate {
         title: status.canonical_reason().unwrap_or("Error"),
+        nav: Nav::hidden(),
         status: status.as_u16(),
         message,
     };

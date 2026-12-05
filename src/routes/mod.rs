@@ -11,7 +11,7 @@ use tracing::Level;
 
 use crate::AppState;
 use crate::auth::csrf_protect;
-use crate::handlers::{health, home};
+use crate::handlers::{dashboard, health, home};
 
 /// Builds the application router. `static_dir` holds the CSS and
 /// JavaScript files served under `/static`.
@@ -19,6 +19,7 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
     Router::new()
         .route("/", get(home::index))
         .route("/health", get(health::health))
+        .route("/dashboard", get(dashboard::index))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(home::not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))

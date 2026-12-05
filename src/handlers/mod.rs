@@ -1,5 +1,39 @@
 //! Request handlers. Each handler turns an HTTP request into a response
-//! and delegates real work to services (added in later phases).
+//! and delegates real work to models and services.
 
+pub mod dashboard;
 pub mod health;
 pub mod home;
+
+use crate::auth::CsrfToken;
+use crate::models::user::User;
+
+/// What the shared page header (`base.html`) shows. Every page template
+/// has a `nav` field of this type.
+pub struct Nav {
+    /// Email of the signed-in user, if any.
+    pub email: Option<String>,
+    /// Token for the logout form in the header.
+    pub csrf_token: String,
+    /// Whether to show the log in / register / log out links. Error pages
+    /// do not know who is signed in, so they hide them.
+    pub account_links: bool,
+}
+
+impl Nav {
+    pub fn new(user: Option<&User>, csrf: &CsrfToken) -> Self {
+        Nav {
+            email: user.map(|u| u.email.clone()),
+            csrf_token: csrf.as_str().to_owned(),
+            account_links: true,
+        }
+    }
+
+    pub fn hidden() -> Self {
+        Nav {
+            email: None,
+            csrf_token: String::new(),
+            account_links: false,
+        }
+    }
+}

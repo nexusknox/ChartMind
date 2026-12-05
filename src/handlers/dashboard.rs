@@ -1,0 +1,66 @@
+//! The signed-in user's dashboard.
+
+use askama::Template;
+use axum::response::Html;
+
+use crate::auth::{CsrfToken, RequireUser};
+use crate::error::AppError;
+use crate::handlers::Nav;
+
+/// One entry on the dashboard. The tools themselves are built in later
+/// stages; until then each card says so instead of linking to a dead page.
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "Chart analysis",
+        description: "Upload a chart screenshot and get an explanation of its structure and patterns.",
+    },
+    Tool {
+        name: "Previous uploads",
+        description: "Revisit charts you have uploaded and their analyses.",
+    },
+    Tool {
+        name: "Chart conversations",
+        description: "Ask follow-up questions about any of your charts.",
+    },
+    Tool {
+        name: "Market monitoring",
+        description: "Watch BTC, ETH and SOL markets for chosen patterns.",
+    },
+    Tool {
+        name: "Custom patterns",
+        description: "Define your own conditions to watch for.",
+    },
+    Tool {
+        name: "Alerts",
+        description: "See when a monitored pattern or condition occurs.",
+    },
+];
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct DashboardTemplate {
+    title: &'static str,
+    nav: Nav,
+    email: String,
+    tools: &'static [Tool],
+}
+
+/// Only reachable when signed in: `RequireUser` redirects everyone else to
+/// the login page before this function runs.
+pub async fn index(
+    RequireUser(user): RequireUser,
+    csrf: CsrfToken,
+) -> Result<Html<String>, AppError> {
+    let page = DashboardTemplate {
+        title: "Dashboard",
+        nav: Nav::new(Some(&user), &csrf),
+        email: user.email,
+        tools: TOOLS,
+    };
+    Ok(Html(page.render()?))
+}
