@@ -1,0 +1,444 @@
+//! Chart uploads, their AI analyses and the images themselves.
+//!
+//! Every handler here requires a signed-in user and loads charts with
+//! [`chart::find_for_user`], so another user's chart id behaves exactly like
+//! a chart that does not exist (404).
+
+use askama::Template;
+use axum::Form;
+use axum::extract::multipart::MultipartError;
+use axum::extract::{Multipart, Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use serde::Deserialize;
+
+use crate::AppState;
+use crate::auth::{CsrfToken, RequireUser};
+use crate::error::AppError;
+use crate::handlers::Nav;
+use crate::models::chart::{self, Chart, ChartSummary, NewChart};
+use crate::models::user::User;
+use crate::services::analysis::{ChartAnalysis, Finding};
+use crate::services::upload::{self, UploadError};
+
+/// Field name of the file input in the upload form.
+const FILE_FIELD: &str = "chart";
+
+/// `2026-01-31T09:15:00Z` → `2026-01-31 09:15 UTC`.
+fn pretty_time(iso: &str) -> String {
+    match iso.split_once('T') {
+        Some((date, time)) => format!("{date} {} UTC", time.get(..5).unwrap_or(time)),
+        None => iso.to_owned(),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "charts/new.html")]
+struct UploadTemplate {
+    title: &'static str,
+    nav: Nav,
+    csrf_token: String,
+    max_mb: u64,
+    ai_available: bool,
+    error: Option<String>,
+}
+
+fn render_upload(
+    state: &AppState,
+    user: &User,
+    csrf: &CsrfToken,
+    status: StatusCode,
+    error: Option<String>,
+) -> Result<Response, AppError> {
+    let page = UploadTemplate {
+        title: "Analyse a chart",
+        nav: Nav::new(Some(user), csrf),
+        csrf_token: csrf.as_str().to_owned(),
+        max_mb: state.config.max_upload_size_mb,
+        ai_available: state.openai.is_configured(),
+        error,
+    };
+    Ok((status, Html(page.render()?)).into_response())
+}
+
+pub async fn new_form(
+    State(state): State<AppState>,
+    RequireUser(user): RequireUser,
+    csrf: CsrfToken,
+) -> Result<Response, AppError> {
+    render_upload(&state, &user, &csrf, StatusCode::OK, None)
+}
+
+struct ListItem {
+    id: i64,
+    name: String,
+    uploaded: String,
+    status: &'static str,
+    status_class: &'static str,
+}
+
+impl From<ChartSummary> for ListItem {
+    fn from(c: ChartSummary) -> Self {
+        let (status, status_class) = match c.status.as_deref() {
+            Some("completed") => ("Analysed", "ok"),
+            Some("failed") => ("Analysis failed", "bad"),
+            _ => ("Not analysed", "muted"),
+        };
+        ListItem {
+            id: c.id,
+            name: c.original_name,
+            uploaded: pretty_time(&c.created_at),
+            status,
+            status_class,
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "charts/list.html")]
+struct ListTemplate {
+    title: &'static str,
+    nav: Nav,
+    charts: Vec<ListItem>,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    RequireUser(user): RequireUser,
+    csrf: CsrfToken,
+) -> Result<Html<String>, AppError> {
+    let charts = chart::list_for_user(&state.db, user.id).await?;
+    let page = ListTemplate {
+        title: "Your charts",
+        nav: Nav::new(Some(&user), &csrf),
+        charts: charts.into_iter().map(ListItem::from).collect(),
+    };
+    Ok(Html(page.render()?))
+}
+
+/// What the upload form sent.
+struct Upload {
+    csrf_token: String,
+    file_name: String,
+    bytes: Vec<u8>,
+}
+
+/// Reads the multipart form, stopping as soon as the file exceeds the
+/// limit. The route's body limit is the hard cap; this check gives a
+/// friendly message for files just over it.
+async fn read_upload(multipart: &mut Multipart, max_bytes: usize) -> Result<Upload, UploadFailure> {
+    let mut upload = Upload {
+        csrf_token: String::new(),
+        file_name: String::new(),
+        bytes: Vec::new(),
+    };
+    while let Some(mut field) = multipart.next_field().await? {
+        match field.name() {
+            Some("csrf_token") => upload.csrf_token = field.text().await?,
+            Some(FILE_FIELD) => {
+                upload.file_name = field.file_name().unwrap_or_default().to_owned();
+                while let Some(chunk) = field.chunk().await? {
+                    if upload.bytes.len() + chunk.len() > max_bytes {
+                        return Err(UploadFailure::TooLarge);
+                    }
+                    upload.bytes.extend_from_slice(&chunk);
+                }
+            }
+            // Unknown fields are ignored.
+            _ => {}
+        }
+    }
+    Ok(upload)
+}
+
+enum UploadFailure {
+    TooLarge,
+    Malformed,
+}
+
+impl From<MultipartError> for UploadFailure {
+    fn from(err: MultipartError) -> Self {
+        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            UploadFailure::TooLarge
+        } else {
+            tracing::info!(error = %err, "malformed upload");
+            UploadFailure::Malformed
+        }
+    }
+}
+
+/// Receives an upload, stores it and (when OpenAI is configured) analyses
+/// it straight away, then shows the chart page.
+pub async fn upload(
+    State(state): State<AppState>,
+    RequireUser(user): RequireUser,
+    csrf: CsrfToken,
+    mut multipart: Multipart,
+) -> Result<Response, AppError> {
+    let max_bytes = state.config.max_upload_bytes();
+    let max_mb = state.config.max_upload_size_mb;
+    let form = match read_upload(&mut multipart, max_bytes).await {
+        Ok(form) => form,
+        Err(UploadFailure::TooLarge) => {
+            // The form token is unread when the body is cut off, so it
+            // cannot be checked here; nothing is stored either way.
+            let msg = UploadError::TooLarge { max_mb }.message();
+            return render_upload(
+                &state,
+                &user,
+                &csrf,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some(msg),
+            );
+        }
+        Err(UploadFailure::Malformed) => {
+            return render_upload(
+                &state,
+                &user,
+                &csrf,
+                StatusCode::BAD_REQUEST,
+                Some("The upload could not be read. Please try again.".into()),
+            );
+        }
+    };
+    csrf.verify(&form.csrf_token)?;
+
+    let kind = match upload::validate(&form.file_name, &form.bytes, max_bytes, max_mb) {
+        Ok(kind) => kind,
+        Err(err) => {
+            return render_upload(
+                &state,
+                &user,
+                &csrf,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(err.message()),
+            );
+        }
+    };
+
+    let dir = &state.config.upload_dir;
+    let stored_name = upload::store(dir, &form.bytes, kind)
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to store upload: {err}")))?;
+    let original_name = upload::display_name(&form.file_name);
+    let new_chart = NewChart {
+        user_id: user.id,
+        stored_name: &stored_name,
+        original_name: &original_name,
+        content_type: kind.content_type(),
+        size_bytes: form.bytes.len() as i64,
+    };
+    let chart = match chart::create(&state.db, &new_chart).await {
+        Ok(chart) => chart,
+        Err(err) => {
+            // Do not leave an orphaned file behind.
+            let _ = upload::remove(dir, &stored_name).await;
+            return Err(err.into());
+        }
+    };
+    tracing::info!(
+        user_id = user.id,
+        chart_id = chart.id,
+        size = chart.size_bytes,
+        "chart uploaded"
+    );
+
+    if state.openai.is_configured() {
+        run_analysis(&state, &chart, &form.bytes).await?;
+    }
+    Ok(Redirect::to(&format!("/charts/{}", chart.id)).into_response())
+}
+
+/// Calls the vision model and stores the outcome, success or failure.
+async fn run_analysis(state: &AppState, chart: &Chart, image: &[u8]) -> Result<(), AppError> {
+    let model = state.openai.model();
+    match state.openai.analyze_chart(image, &chart.content_type).await {
+        Ok(analysis) => {
+            let json = serde_json::to_string(&analysis)
+                .map_err(|err| AppError::Internal(err.to_string()))?;
+            chart::save_analysis(&state.db, chart.id, model, &json).await?;
+            tracing::info!(chart_id = chart.id, "chart analysed");
+        }
+        Err(err) => {
+            tracing::warn!(chart_id = chart.id, error = %err, "chart analysis failed");
+            chart::save_analysis_failure(&state.db, chart.id, model, err.user_message()).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A titled list of findings on the chart page.
+struct FindingSection {
+    title: &'static str,
+    empty: &'static str,
+    items: Vec<Finding>,
+}
+
+fn sections(a: &ChartAnalysis) -> Vec<FindingSection> {
+    let section = |title, empty, items: &Vec<Finding>| FindingSection {
+        title,
+        empty,
+        items: items.clone(),
+    };
+    vec![
+        section(
+            "Break of Structure (BOS)",
+            "No break of structure identified.",
+            &a.break_of_structure,
+        ),
+        section(
+            "Change of Character (CHoCH)",
+            "No change of character identified.",
+            &a.change_of_character,
+        ),
+        section(
+            "Support and resistance",
+            "No clear support or resistance areas identified.",
+            &a.support_resistance,
+        ),
+        section(
+            "Swing highs and lows",
+            "No swing points identified.",
+            &a.swing_points,
+        ),
+        section(
+            "Possible liquidity areas",
+            "No liquidity areas identified.",
+            &a.liquidity_areas,
+        ),
+        section(
+            "Chart patterns",
+            "No recognisable chart pattern identified.",
+            &a.chart_patterns,
+        ),
+    ]
+}
+
+#[derive(Template)]
+#[template(path = "charts/show.html")]
+struct ShowTemplate {
+    title: &'static str,
+    nav: Nav,
+    csrf_token: String,
+    chart: Chart,
+    uploaded: String,
+    size_kb: i64,
+    ai_available: bool,
+    analysis: Option<ChartAnalysis>,
+    sections: Vec<FindingSection>,
+    analysed: Option<String>,
+    model: Option<String>,
+    failure: Option<String>,
+}
+
+/// Parses a chart id from the URL; anything else is "not found".
+fn chart_id(raw: &str) -> Result<i64, AppError> {
+    raw.parse::<i64>().map_err(|_| AppError::NotFound)
+}
+
+async fn owned_chart(state: &AppState, user: &User, raw_id: &str) -> Result<Chart, AppError> {
+    chart::find_for_user(&state.db, chart_id(raw_id)?, user.id)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+pub async fn show(
+    State(state): State<AppState>,
+    RequireUser(user): RequireUser,
+    csrf: CsrfToken,
+    Path(id): Path<String>,
+) -> Result<Html<String>, AppError> {
+    let chart = owned_chart(&state, &user, &id).await?;
+    let record = chart::find_analysis(&state.db, chart.id).await?;
+
+    let mut analysis = None;
+    let mut failure = None;
+    let mut analysed = None;
+    let mut model = None;
+    if let Some(record) = record {
+        analysed = Some(pretty_time(&record.updated_at));
+        model = Some(record.model);
+        match (record.status.as_str(), record.result_json) {
+            ("completed", Some(json)) => match serde_json::from_str::<ChartAnalysis>(&json) {
+                Ok(a) => analysis = Some(a),
+                Err(err) => {
+                    tracing::error!(chart_id = chart.id, %err, "stored analysis is unreadable");
+                    failure = Some("The stored analysis could not be read.".to_owned());
+                }
+            },
+            _ => failure = record.error,
+        }
+    }
+
+    let page = ShowTemplate {
+        title: "Chart analysis",
+        nav: Nav::new(Some(&user), &csrf),
+        csrf_token: csrf.as_str().to_owned(),
+        uploaded: pretty_time(&chart.created_at),
+        size_kb: (chart.size_bytes + 1023) / 1024,
+        ai_available: state.openai.is_configured(),
+        sections: analysis.as_ref().map(sections).unwrap_or_default(),
+        analysis,
+        analysed,
+        model,
+        failure,
+        chart,
+    };
+    Ok(Html(page.render()?))
+}
+
+/// Sends the chart image, only to its owner.
+pub async fn image(
+    State(state): State<AppState>,
+    RequireUser(user): RequireUser,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    let chart = owned_chart(&state, &user, &id).await?;
+    let bytes = upload::read(&state.config.upload_dir, &chart.stored_name)
+        .await
+        .map_err(|err| {
+            tracing::error!(chart_id = chart.id, %err, "chart image missing");
+            AppError::NotFound
+        })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, chart.content_type),
+            // Private: shared caches must not keep one user's chart.
+            (header::CACHE_CONTROL, "private, max-age=3600".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct AnalyzeForm {
+    #[serde(default)]
+    csrf_token: String,
+}
+
+/// Runs (or retries) the analysis of a chart that has none yet.
+pub async fn analyze(
+    State(state): State<AppState>,
+    RequireUser(user): RequireUser,
+    csrf: CsrfToken,
+    Path(id): Path<String>,
+    Form(form): Form<AnalyzeForm>,
+) -> Result<Response, AppError> {
+    csrf.verify(&form.csrf_token)?;
+    let chart = owned_chart(&state, &user, &id).await?;
+    let location = format!("/charts/{}", chart.id);
+
+    let existing = chart::find_analysis(&state.db, chart.id).await?;
+    let completed = existing.is_some_and(|r| r.status == "completed");
+    if completed || !state.openai.is_configured() {
+        return Ok(Redirect::to(&location).into_response());
+    }
+
+    let bytes = upload::read(&state.config.upload_dir, &chart.stored_name)
+        .await
+        .map_err(|err| AppError::Internal(format!("chart image unreadable: {err}")))?;
+    run_analysis(&state, &chart, &bytes).await?;
+    Ok(Redirect::to(&location).into_response())
+}

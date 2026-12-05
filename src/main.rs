@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use chartmind::{AppState, config::Config, db, routes};
 use tokio::net::TcpListener;
@@ -54,10 +53,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
-    let state = AppState {
-        db: pool.clone(),
-        config: Arc::new(config),
-    };
+    let state = AppState::new(pool.clone(), config)?;
     let app = routes::router(state, Path::new(STATIC_DIR));
 
     // Stop accepting new connections when a shutdown signal arrives, then

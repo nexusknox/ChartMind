@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head page-head-row">
+  <div>
+    <h1>{{ chart.original_name }}</h1>
+    <p class="muted">Uploaded {{ uploaded }} · {{ size_kb }} KB</p>
+  </div>
+  <a class="button secondary" href="/charts/new">Upload another</a>
+</section>
+
+<div class="chart-layout">
+  <figure class="card chart-figure">
+    <a href="/charts/{{ chart.id }}/image" target="_blank" rel="noopener">
+      <img src="/charts/{{ chart.id }}/image" alt="Uploaded chart: {{ chart.original_name }}">
+    </a>
+    <figcaption class="muted">Open the image in a new tab to see it full size.</figcaption>
+  </figure>
+
+  <section class="analysis" aria-label="Analysis">
+    {% if let Some(a) = analysis %}
+      {% if !a.is_chart %}
+      <div class="form-errors" role="status"><p>This image does not appear to be a price chart, so no market structure was analysed.</p></div>
+      {% endif %}
+
+      <div class="card">
+        <div class="direction-row">
+          <span class="direction {{ a.market_direction.direction.class() }}">{{ a.market_direction.direction.label() }}</span>
+          <span class="pill muted">{{ a.market_direction.confidence.label() }}</span>
+          <span class="pill muted">Image: {{ a.image_quality.readability.label() }}</span>
+        </div>
+        <p class="summary">{{ a.summary }}</p>
+        <dl class="evidence">
+          <dt>Visible evidence</dt><dd>{{ a.market_direction.visible_evidence }}</dd>
+          <dt>Interpretation</dt><dd>{{ a.market_direction.interpretation }}</dd>
+        </dl>
+        {% if !a.image_quality.notes.is_empty() %}
+        <p class="muted small">{{ a.image_quality.notes }}</p>
+        {% endif %}
+      </div>
+
+      <div class="card">
+        <h2>Market structure</h2>
+        <p>{{ a.market_structure.description }} <span class="pill muted">{{ a.market_structure.confidence.label() }}</span></p>
+        <dl class="evidence">
+          <dt>Visible evidence</dt><dd>{{ a.market_structure.visible_evidence }}</dd>
+          <dt>Interpretation</dt><dd>{{ a.market_structure.interpretation }}</dd>
+        </dl>
+      </div>
+
+      <div class="card">
+        <h2>Higher highs and higher lows</h2>
+        <p><strong>{{ a.higher_highs_higher_lows.present.label() }}</strong> <span class="pill muted">{{ a.higher_highs_higher_lows.confidence.label() }}</span></p>
+        <dl class="evidence">
+          <dt>Visible evidence</dt><dd>{{ a.higher_highs_higher_lows.visible_evidence }}</dd>
+          <dt>Interpretation</dt><dd>{{ a.higher_highs_higher_lows.interpretation }}</dd>
+        </dl>
+      </div>
+
+      <div class="card">
+        <h2>Lower highs and lower lows</h2>
+        <p><strong>{{ a.lower_highs_lower_lows.present.label() }}</strong> <span class="pill muted">{{ a.lower_highs_lower_lows.confidence.label() }}</span></p>
+        <dl class="evidence">
+          <dt>Visible evidence</dt><dd>{{ a.lower_highs_lower_lows.visible_evidence }}</dd>
+          <dt>Interpretation</dt><dd>{{ a.lower_highs_lower_lows.interpretation }}</dd>
+        </dl>
+      </div>
+
+      {% for section in sections %}
+      <div class="card">
+        <h2>{{ section.title }}</h2>
+        {% if section.items.is_empty() %}
+        <p class="muted">{{ section.empty }}</p>
+        {% else %}
+        <ul class="findings">
+          {% for f in section.items %}
+          <li>
+            <h3>{{ f.label }}
+              <span class="pill {% if f.status.label() == "Possible" %}warn{% else %}ok{% endif %}">{{ f.status.label() }}</span>
+              <span class="pill muted">{{ f.confidence.label() }}</span>
+            </h3>
+            <p class="muted small">Where: {{ f.location }}{% if let Some(price) = f.price_label %} · Price shown on chart: {{ price }}{% endif %}</p>
+            <dl class="evidence">
+              <dt>Visible evidence</dt><dd>{{ f.visible_evidence }}</dd>
+              <dt>Interpretation</dt><dd>{{ f.interpretation }}</dd>
+            </dl>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+      {% endfor %}
+
+      {% if !a.uncertainties.is_empty() %}
+      <div class="card">
+        <h2>Uncertainties</h2>
+        <ul>
+          {% for u in a.uncertainties %}<li>{{ u }}</li>{% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
+      <p class="muted small">
+        Analysed {% if let Some(when) = analysed %}{{ when }}{% endif %}{% if let Some(m) = model %} with {{ m }}{% endif %}.
+        AI analysis can be wrong; check it against the chart.
+      </p>
+    {% else %}
+      <div class="card">
+        <h2>Analysis</h2>
+        {% if let Some(message) = failure %}
+        <div class="form-errors" role="alert"><p>The analysis failed: {{ message }}</p></div>
+        {% else %}
+        <p class="muted">This chart has not been analysed yet.</p>
+        {% endif %}
+
+        {% if ai_available %}
+        <form method="post" action="/charts/{{ chart.id }}/analyze" class="stack-form"
+              data-busy-text="Analysing… this can take up to a minute.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="button">{% if failure.is_some() %}Try again{% else %}Analyse chart{% endif %}</button>
+          <p class="busy-message muted" hidden></p>
+        </form>
+        {% else %}
+        <p class="notice">AI analysis is unavailable because no OpenAI API key is configured on the server (<code>OPENAI_API_KEY</code>).</p>
+        {% endif %}
+      </div>
+    {% endif %}
+  </section>
+</div>
+
+<p class="notice">
+  ChartMind explains charts for learning. Nothing here is financial advice, and ChartMind never places trades.
+</p>
+{% endblock %}

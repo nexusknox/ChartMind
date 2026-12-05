@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{get, post};
 use tower_http::services::ServeDir;
@@ -11,11 +12,16 @@ use tracing::Level;
 
 use crate::AppState;
 use crate::auth::csrf_protect;
-use crate::handlers::{auth, dashboard, health, home};
+use crate::handlers::{auth, charts, dashboard, health, home};
 
 /// Builds the application router. `static_dir` holds the CSS and
 /// JavaScript files served under `/static`.
 pub fn router(state: AppState, static_dir: &Path) -> Router {
+    // The upload route accepts the configured image size plus room for the
+    // other form fields and multipart framing; every other route keeps
+    // Axum's 2 MB default.
+    let upload_limit = state.config.max_upload_bytes() + 64 * 1024;
+
     Router::new()
         .route("/", get(home::index))
         .route("/health", get(health::health))
@@ -23,6 +29,16 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/login", get(auth::login_form).post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/dashboard", get(dashboard::index))
+        .route(
+            "/charts",
+            get(charts::list)
+                .post(charts::upload)
+                .layer(DefaultBodyLimit::max(upload_limit)),
+        )
+        .route("/charts/new", get(charts::new_form))
+        .route("/charts/{id}", get(charts::show))
+        .route("/charts/{id}/image", get(charts::image))
+        .route("/charts/{id}/analyze", post(charts::analyze))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(home::not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="card form-card upload-card">
+  <h1>Analyse a chart</h1>
+  <p class="muted">Upload a screenshot of a price chart. ChartMind will describe its market structure and any patterns it can see, and explain the evidence for each.</p>
+
+  {% if !ai_available %}
+  <div class="notice" role="status">
+    AI analysis is currently unavailable because no OpenAI API key is configured on the server
+    (<code>OPENAI_API_KEY</code>). You can still upload charts and analyse them once a key is added.
+  </div>
+  {% endif %}
+
+  {% if let Some(error) = error %}
+  <div class="form-errors" role="alert"><p>{{ error }}</p></div>
+  {% endif %}
+
+  <form method="post" action="/charts" enctype="multipart/form-data" class="stack-form"
+        data-busy-text="{% if ai_available %}Uploading and analysing… this can take up to a minute.{% else %}Uploading…{% endif %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="chart">Chart screenshot</label>
+    <input id="chart" name="chart" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" required>
+    <small class="muted">PNG, JPEG or WebP, up to {{ max_mb }} MB. Include the price axis if you can.</small>
+
+    <button type="submit" class="button">{% if ai_available %}Upload and analyse{% else %}Upload{% endif %}</button>
+    <p class="busy-message muted" hidden></p>
+  </form>
+</section>
+
+<p class="notice">
+  The analysis is AI-generated and can be wrong. It is for learning only and is not financial advice.
+</p>
+{% endblock %}

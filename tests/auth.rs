@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -44,10 +43,7 @@ impl Client {
         })
         .unwrap();
         let db = db::connect(&config.database_url).await.unwrap();
-        let state = AppState {
-            db: db.clone(),
-            config: Arc::new(config),
-        };
+        let state = AppState::new(db.clone(), config).unwrap();
         let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         Client {
             app: routes::router(state, &static_dir),

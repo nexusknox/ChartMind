@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head page-head-row">
+  <div>
+    <h1>Your charts</h1>
+    <p class="muted">Charts you have uploaded, newest first.</p>
+  </div>
+  <a class="button" href="/charts/new">Upload a chart</a>
+</section>
+
+{% if charts.is_empty() %}
+<section class="card">
+  <p>You have not uploaded any charts yet. <a href="/charts/new">Upload your first chart</a>.</p>
+</section>
+{% else %}
+<ul class="chart-list">
+  {% for chart in charts %}
+  <li class="card chart-row">
+    <a class="chart-thumb" href="/charts/{{ chart.id }}">
+      <img src="/charts/{{ chart.id }}/image" alt="" loading="lazy">
+    </a>
+    <div>
+      <h2><a href="/charts/{{ chart.id }}">{{ chart.name }}</a></h2>
+      <p class="muted">Uploaded {{ chart.uploaded }}</p>
+      <p class="pill {{ chart.status_class }}">{{ chart.status }}</p>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

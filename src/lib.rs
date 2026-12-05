@@ -15,6 +15,7 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 
 use crate::config::Config;
+use crate::services::openai::OpenAiClient;
 
 /// Shared state handed to every request handler.
 ///
@@ -25,4 +26,18 @@ use crate::config::Config;
 pub struct AppState {
     pub db: SqlitePool,
     pub config: Arc<Config>,
+    pub openai: OpenAiClient,
+}
+
+impl AppState {
+    /// Builds the state, including the OpenAI client (which fails only if
+    /// the TLS backend cannot be initialised).
+    pub fn new(db: SqlitePool, config: Config) -> Result<Self, reqwest::Error> {
+        let openai = OpenAiClient::new(&config)?;
+        Ok(AppState {
+            db,
+            config: Arc::new(config),
+            openai,
+        })
+    }
 }

@@ -1,7 +1,6 @@
 //! End-to-end tests that send requests through the full router.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -25,10 +24,7 @@ async fn test_app(name: &str) -> (Router, PathBuf) {
     .unwrap();
     let pool = db::connect(&config.database_url).await.unwrap();
 
-    let state = AppState {
-        db: pool,
-        config: Arc::new(config),
-    };
+    let state = AppState::new(pool, config).unwrap();
     let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
     (routes::router(state, &static_dir), dir)
 }
