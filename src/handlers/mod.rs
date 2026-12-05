@@ -1,6 +1,7 @@
 //! Request handlers. Each handler turns an HTTP request into a response
 //! and delegates real work to models and services.
 
+pub mod auth;
 pub mod dashboard;
 pub mod health;
 pub mod home;

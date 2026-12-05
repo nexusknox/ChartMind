@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="card form-card">
+  <h1>Log in</h1>
+  {% if let Some(error) = error %}
+  <div class="form-errors" role="alert"><p>{{ error }}</p></div>
+  {% endif %}
+  <form method="post" action="/login" class="stack-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" value="{{ email }}" autocomplete="email" maxlength="254" required autofocus>
+
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128" required>
+
+    <button type="submit" class="button">Log in</button>
+  </form>
+  <p class="muted form-switch">New to ChartMind? <a href="/register">Create an account</a></p>
+</section>
+{% endblock %}

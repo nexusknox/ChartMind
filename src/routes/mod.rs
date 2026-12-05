@@ -4,14 +4,14 @@ use std::path::Path;
 
 use axum::Router;
 use axum::middleware;
-use axum::routing::get;
+use axum::routing::{get, post};
 use tower_http::services::ServeDir;
 use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use crate::AppState;
 use crate::auth::csrf_protect;
-use crate::handlers::{dashboard, health, home};
+use crate::handlers::{auth, dashboard, health, home};
 
 /// Builds the application router. `static_dir` holds the CSS and
 /// JavaScript files served under `/static`.
@@ -19,6 +19,9 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
     Router::new()
         .route("/", get(home::index))
         .route("/health", get(health::health))
+        .route("/register", get(auth::register_form).post(auth::register))
+        .route("/login", get(auth::login_form).post(auth::login))
+        .route("/logout", post(auth::logout))
         .route("/dashboard", get(dashboard::index))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(home::not_found)

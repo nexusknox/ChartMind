@@ -144,3 +144,30 @@ main { padding-top: 32px; padding-bottom: 48px; }
   .header-inner { flex-direction: column; align-items: flex-start; }
   .nav { justify-content: flex-start; gap: 14px; }
 }
+
+/* Forms. */
+.form-card { max-width: 420px; margin: 0 auto; }
+.form-card h1 { font-size: 1.4rem; margin: 0 0 16px; }
+.stack-form { display: flex; flex-direction: column; gap: 6px; }
+.stack-form label { font-weight: 600; font-size: 0.92rem; margin-top: 8px; }
+.stack-form input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font: inherit;
+}
+.stack-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.stack-form small { font-size: 0.82rem; }
+.stack-form .button { margin-top: 16px; }
+.card p.form-switch { margin-top: 16px; }
+.form-errors {
+  border: 1px solid var(--bear);
+  background: rgba(239, 68, 68, 0.08);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+.form-errors ul, .form-errors p { margin: 0; color: var(--text); }
+.form-errors ul { padding-left: 18px; }
