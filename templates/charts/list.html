@@ -24,6 +24,9 @@
       <h2><a href="/charts/{{ chart.id }}">{{ chart.name }}</a></h2>
       <p class="muted">Uploaded {{ chart.uploaded }}</p>
       <p class="pill {{ chart.status_class }}">{{ chart.status }}</p>
+      {% if chart.questions > 0 %}
+      <p class="muted small"><a href="/charts/{{ chart.id }}#conversation">{{ chart.questions }} {% if chart.questions == 1 %}question{% else %}questions{% endif %} asked</a></p>
+      {% endif %}
     </div>
   </li>
   {% endfor %}

@@ -24,6 +24,8 @@ pub struct ChartSummary {
     pub created_at: String,
     /// `completed`, `failed`, or `None` when no analysis has run yet.
     pub status: Option<String>,
+    /// Messages in the chart's conversation (questions and answers).
+    pub message_count: i64,
 }
 
 /// New chart metadata; the file must already be stored.
@@ -72,7 +74,10 @@ pub async fn list_for_user(
     user_id: i64,
 ) -> Result<Vec<ChartSummary>, sqlx::Error> {
     sqlx::query_as::<_, ChartSummary>(
-        "SELECT charts.id, charts.original_name, charts.created_at, chart_analyses.status \
+        "SELECT charts.id, charts.original_name, charts.created_at, chart_analyses.status, \
+         (SELECT COUNT(*) FROM chart_messages m \
+          JOIN chart_conversations c ON c.id = m.conversation_id \
+          WHERE c.chart_id = charts.id) AS message_count \
          FROM charts LEFT JOIN chart_analyses ON chart_analyses.chart_id = charts.id \
          WHERE charts.user_id = ? ORDER BY charts.id DESC",
     )

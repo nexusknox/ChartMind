@@ -17,8 +17,11 @@ use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
 use crate::handlers::Nav;
 use crate::models::chart::{self, Chart, ChartSummary, NewChart};
+use crate::models::conversation::{self, ChatMessage, Role};
 use crate::models::user::User;
 use crate::services::analysis::{ChartAnalysis, Finding};
+use crate::services::conversation::{MAX_QUESTION_CHARS, clean_question, recent_history};
+use crate::services::openai::QuestionRequest;
 use crate::services::upload::{self, UploadError};
 
 /// Field name of the file input in the upload form.
@@ -75,6 +78,8 @@ struct ListItem {
     uploaded: String,
     status: &'static str,
     status_class: &'static str,
+    /// Questions asked about the chart so far.
+    questions: i64,
 }
 
 impl From<ChartSummary> for ListItem {
@@ -90,6 +95,7 @@ impl From<ChartSummary> for ListItem {
             uploaded: pretty_time(&c.created_at),
             status,
             status_class,
+            questions: c.message_count / 2,
         }
     }
 }
@@ -314,6 +320,25 @@ fn sections(a: &ChartAnalysis) -> Vec<FindingSection> {
     ]
 }
 
+/// One message in the chart's conversation, ready for the template.
+struct MessageView {
+    id: i64,
+    from_user: bool,
+    content: String,
+    sent: String,
+}
+
+impl From<ChatMessage> for MessageView {
+    fn from(m: ChatMessage) -> Self {
+        MessageView {
+            id: m.id,
+            from_user: m.role == Role::User,
+            sent: pretty_time(&m.created_at),
+            content: m.content,
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "charts/show.html")]
 struct ShowTemplate {
@@ -329,6 +354,10 @@ struct ShowTemplate {
     analysed: Option<String>,
     model: Option<String>,
     failure: Option<String>,
+    messages: Vec<MessageView>,
+    question_value: String,
+    question_error: Option<String>,
+    max_question_chars: usize,
 }
 
 /// Parses a chart id from the URL; anything else is "not found".
@@ -342,49 +371,101 @@ async fn owned_chart(state: &AppState, user: &User, raw_id: &str) -> Result<Char
         .ok_or(AppError::NotFound)
 }
 
+/// The chart's analysis as shown on the page, plus its JSON when it
+/// completed (needed to answer questions).
+struct LoadedAnalysis {
+    analysis: Option<ChartAnalysis>,
+    json: Option<String>,
+    failure: Option<String>,
+    analysed: Option<String>,
+    model: Option<String>,
+}
+
+async fn load_analysis(state: &AppState, chart: &Chart) -> Result<LoadedAnalysis, AppError> {
+    let mut loaded = LoadedAnalysis {
+        analysis: None,
+        json: None,
+        failure: None,
+        analysed: None,
+        model: None,
+    };
+    let Some(record) = chart::find_analysis(&state.db, chart.id).await? else {
+        return Ok(loaded);
+    };
+    loaded.analysed = Some(pretty_time(&record.updated_at));
+    loaded.model = Some(record.model);
+    match (record.status.as_str(), record.result_json) {
+        ("completed", Some(json)) => match serde_json::from_str::<ChartAnalysis>(&json) {
+            Ok(a) => {
+                loaded.analysis = Some(a);
+                loaded.json = Some(json);
+            }
+            Err(err) => {
+                tracing::error!(chart_id = chart.id, %err, "stored analysis is unreadable");
+                loaded.failure = Some("The stored analysis could not be read.".to_owned());
+            }
+        },
+        _ => loaded.failure = record.error,
+    }
+    Ok(loaded)
+}
+
+/// What the question form should show when the page is re-rendered after a
+/// failed question.
+#[derive(Default)]
+struct QuestionState {
+    value: String,
+    error: Option<String>,
+}
+
+async fn render_show(
+    state: &AppState,
+    user: &User,
+    csrf: &CsrfToken,
+    chart: Chart,
+    status: StatusCode,
+    question: QuestionState,
+) -> Result<Response, AppError> {
+    let loaded = load_analysis(state, &chart).await?;
+    let messages = conversation::messages_for_chart(&state.db, chart.id, user.id).await?;
+
+    let page = ShowTemplate {
+        title: "Chart analysis",
+        nav: Nav::new(Some(user), csrf),
+        csrf_token: csrf.as_str().to_owned(),
+        uploaded: pretty_time(&chart.created_at),
+        size_kb: (chart.size_bytes + 1023) / 1024,
+        ai_available: state.openai.is_configured(),
+        sections: loaded.analysis.as_ref().map(sections).unwrap_or_default(),
+        analysis: loaded.analysis,
+        analysed: loaded.analysed,
+        model: loaded.model,
+        failure: loaded.failure,
+        messages: messages.into_iter().map(MessageView::from).collect(),
+        question_value: question.value,
+        question_error: question.error,
+        max_question_chars: MAX_QUESTION_CHARS,
+        chart,
+    };
+    Ok((status, Html(page.render()?)).into_response())
+}
+
 pub async fn show(
     State(state): State<AppState>,
     RequireUser(user): RequireUser,
     csrf: CsrfToken,
     Path(id): Path<String>,
-) -> Result<Html<String>, AppError> {
+) -> Result<Response, AppError> {
     let chart = owned_chart(&state, &user, &id).await?;
-    let record = chart::find_analysis(&state.db, chart.id).await?;
-
-    let mut analysis = None;
-    let mut failure = None;
-    let mut analysed = None;
-    let mut model = None;
-    if let Some(record) = record {
-        analysed = Some(pretty_time(&record.updated_at));
-        model = Some(record.model);
-        match (record.status.as_str(), record.result_json) {
-            ("completed", Some(json)) => match serde_json::from_str::<ChartAnalysis>(&json) {
-                Ok(a) => analysis = Some(a),
-                Err(err) => {
-                    tracing::error!(chart_id = chart.id, %err, "stored analysis is unreadable");
-                    failure = Some("The stored analysis could not be read.".to_owned());
-                }
-            },
-            _ => failure = record.error,
-        }
-    }
-
-    let page = ShowTemplate {
-        title: "Chart analysis",
-        nav: Nav::new(Some(&user), &csrf),
-        csrf_token: csrf.as_str().to_owned(),
-        uploaded: pretty_time(&chart.created_at),
-        size_kb: (chart.size_bytes + 1023) / 1024,
-        ai_available: state.openai.is_configured(),
-        sections: analysis.as_ref().map(sections).unwrap_or_default(),
-        analysis,
-        analysed,
-        model,
-        failure,
+    render_show(
+        &state,
+        &user,
+        &csrf,
         chart,
-    };
-    Ok(Html(page.render()?))
+        StatusCode::OK,
+        QuestionState::default(),
+    )
+    .await
 }
 
 /// Sends the chart image, only to its owner.
@@ -441,4 +522,84 @@ pub async fn analyze(
         .map_err(|err| AppError::Internal(format!("chart image unreadable: {err}")))?;
     run_analysis(&state, &chart, &bytes).await?;
     Ok(Redirect::to(&location).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct QuestionForm {
+    #[serde(default)]
+    csrf_token: String,
+    #[serde(default)]
+    question: String,
+}
+
+/// Answers a follow-up question about a chart and stores both in the
+/// chart's conversation. On failure the page is shown again with the
+/// question still in the form, and nothing is stored.
+pub async fn ask(
+    State(state): State<AppState>,
+    RequireUser(user): RequireUser,
+    csrf: CsrfToken,
+    Path(id): Path<String>,
+    Form(form): Form<QuestionForm>,
+) -> Result<Response, AppError> {
+    csrf.verify(&form.csrf_token)?;
+    let chart = owned_chart(&state, &user, &id).await?;
+    let fail = |status: StatusCode, message: String, chart: Chart| {
+        let question = QuestionState {
+            value: form.question.clone(),
+            error: Some(message),
+        };
+        render_show(&state, &user, &csrf, chart, status, question)
+    };
+
+    let question = match clean_question(&form.question) {
+        Ok(q) => q,
+        Err(err) => return fail(StatusCode::UNPROCESSABLE_ENTITY, err.message(), chart).await,
+    };
+    if !state.openai.is_configured() {
+        let msg = "Questions are not available because no OpenAI API key is configured.";
+        return fail(StatusCode::SERVICE_UNAVAILABLE, msg.into(), chart).await;
+    }
+    let Some(analysis_json) = load_analysis(&state, &chart).await?.json else {
+        let msg = "Questions can be asked once the chart has been analysed.";
+        return fail(StatusCode::CONFLICT, msg.into(), chart).await;
+    };
+
+    let image = upload::read(&state.config.upload_dir, &chart.stored_name)
+        .await
+        .map_err(|err| AppError::Internal(format!("chart image unreadable: {err}")))?;
+    let messages = conversation::messages_for_chart(&state.db, chart.id, user.id).await?;
+    let (history, omitted) = recent_history(&messages);
+
+    let request = QuestionRequest {
+        image: &image,
+        content_type: &chart.content_type,
+        analysis_json: &analysis_json,
+        history,
+        omitted,
+        question: &question,
+    };
+    // Only sizes are logged: questions and answers may be personal.
+    tracing::info!(
+        chart_id = chart.id,
+        question_chars = question.chars().count(),
+        history = history.len(),
+        omitted,
+        "answering chart question"
+    );
+    match state.openai.answer_question(&request).await {
+        Ok(answer) => {
+            conversation::add_exchange(&state.db, user.id, chart.id, &question, &answer).await?;
+            Ok(Redirect::to(&format!("/charts/{}#conversation-end", chart.id)).into_response())
+        }
+        Err(err) => {
+            tracing::warn!(chart_id = chart.id, error = %err, "chart question failed");
+            fail(
+                StatusCode::BAD_GATEWAY,
+                err.question_message().into(),
+                chart,
+            )
+            .await
+        }
+    }
 }

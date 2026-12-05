@@ -128,6 +128,57 @@
   </section>
 </div>
 
+<section class="card conversation" id="conversation" aria-labelledby="conversation-title">
+  <h2 id="conversation-title">Ask about this chart</h2>
+  <p class="muted small">
+    Ask follow-up questions and ChartMind answers like a tutor, looking at this chart and its analysis again.
+    Your conversation is saved with the chart.
+  </p>
+
+  {% if messages.is_empty() %}
+  <div class="examples muted small">
+    <p>For example:</p>
+    <ul>
+      <li>Why did you classify this market this way?</li>
+      <li>Where is the break of structure?</li>
+      <li>What would invalidate this market structure?</li>
+      <li>Could this be a double top instead?</li>
+      <li>Can you explain this chart as if I were a beginner?</li>
+    </ul>
+  </div>
+  {% else %}
+  <ol class="messages">
+    {% for m in messages %}
+    <li class="message {% if m.from_user %}from-user{% else %}from-tutor{% endif %}" id="message-{{ m.id }}">
+      <p class="message-meta">{% if m.from_user %}You{% else %}ChartMind{% endif %} · <time>{{ m.sent }}</time></p>
+      <div class="message-body">{{ m.content }}</div>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+  <span id="conversation-end"></span>
+
+  {% if let Some(message) = question_error %}
+  <div class="form-errors" role="alert"><p>{{ message }}</p></div>
+  {% endif %}
+
+  {% if !ai_available %}
+  <p class="notice">Questions are unavailable because no OpenAI API key is configured on the server (<code>OPENAI_API_KEY</code>).</p>
+  {% else if analysis.is_none() %}
+  <p class="muted">You can ask questions once the chart has been analysed.</p>
+  {% else %}
+  <form method="post" action="/charts/{{ chart.id }}/messages" class="stack-form question-form"
+        data-busy-text="Thinking… answers usually take a few seconds.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="question">Your question</label>
+    <textarea id="question" name="question" rows="3" required maxlength="{{ max_question_chars }}"
+              placeholder="Ask about a level, a pattern or a term you are unsure of">{{ question_value }}</textarea>
+    <button type="submit" class="button">Ask</button>
+    <p class="busy-message muted" hidden></p>
+  </form>
+  {% endif %}
+</section>
+
 <p class="notice">
   ChartMind explains charts for learning. Nothing here is financial advice, and ChartMind never places trades.
 </p>

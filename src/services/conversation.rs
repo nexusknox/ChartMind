@@ -229,12 +229,18 @@ mod tests {
     #[test]
     fn request_includes_image_analysis_history_and_question() {
         let history = pairs(1, 5);
-        let messages = request_messages("data:image/png;base64,AA", "{\"a\":1}", &history, 4, "Why?");
+        let messages =
+            request_messages("data:image/png;base64,AA", "{\"a\":1}", &history, 4, "Why?");
         assert_eq!(messages.len(), 5);
         assert_eq!(messages[0]["role"], "system");
         let context = &messages[1]["content"];
         assert!(context[0]["text"].as_str().unwrap().contains("{\"a\":1}"));
-        assert!(context[0]["text"].as_str().unwrap().contains("4 earlier messages"));
+        assert!(
+            context[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("4 earlier messages")
+        );
         assert_eq!(context[1]["image_url"]["url"], "data:image/png;base64,AA");
         assert_eq!(messages[2]["role"], "user");
         assert_eq!(messages[3]["role"], "assistant");

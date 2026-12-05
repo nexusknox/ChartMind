@@ -39,6 +39,7 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/charts/{id}", get(charts::show))
         .route("/charts/{id}/image", get(charts::image))
         .route("/charts/{id}/analyze", post(charts::analyze))
+        .route("/charts/{id}/messages", post(charts::ask))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(home::not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))
