@@ -231,3 +231,33 @@ code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-
 @media (max-width: 560px) {
   .chart-row { flex-direction: column; align-items: flex-start; }
 }
+
+/* Chart conversation */
+.conversation { margin-top: 20px; }
+.conversation .examples ul { margin: 6px 0 0; padding-left: 20px; }
+.messages { list-style: none; margin: 16px 0; padding: 0; display: grid; gap: 12px; }
+.message {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  max-width: 85%;
+}
+.message.from-user { background: var(--surface-2); margin-left: auto; }
+.message.from-tutor { border-left: 3px solid var(--accent); }
+.message-meta { font-size: 0.8rem; color: var(--muted); margin: 0 0 4px; }
+/* Answers are plain text: keep the model's line breaks and lists. */
+.message-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.question-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+@media (max-width: 640px) {
+  .message { max-width: 100%; }
+}
