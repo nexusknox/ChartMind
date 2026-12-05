@@ -7,9 +7,9 @@ setups you define.
 ChartMind is a learning and analysis tool. It does not give financial advice
 and never places trades.
 
-> **Status:** early development. The project foundation (web server,
-> configuration, database, templates and static files) is in place; analysis
-> features are added in later stages.
+> **Status:** early development. The web foundation and user accounts
+> (registration, login, logout and a protected dashboard) are in place;
+> analysis features are added in later stages.
 
 ## Requirements
 
@@ -63,6 +63,23 @@ found.
 
 `GET /health` returns `ok` when the server and database are working.
 
+## Accounts and security
+
+Create an account at `/register`, then log in at `/login`. The dashboard at
+`/dashboard` is only available to signed-in users; everyone else is sent to
+the login page.
+
+- Passwords (8–128 characters) are hashed with Argon2id and never logged.
+- Emails are stored lowercased, so `Me@Example.com` and `me@example.com` are
+  the same account.
+- A login creates a random session token kept in an HttpOnly, SameSite=Lax
+  cookie. The database stores only its SHA-256 hash. Sessions last 7 days,
+  and logging out deletes the session on the server.
+- Every form carries a CSRF token, and state-changing requests that the
+  browser marks as cross-site are refused.
+- With `APP_ENV=production` cookies are marked `Secure`, so run production
+  behind HTTPS.
+
 ## Tests
 
 ```sh
@@ -78,6 +95,9 @@ src/
   config.rs   environment variable parsing and validation
   db.rs       SQLite connection pool and migrations
   error.rs    handler error type and HTML error page
+  auth.rs     session cookies, signed-in user extractors, CSRF protection
+  models/     database records and queries (users, sessions)
+  services/   business logic (password hashing)
   routes/     URL routing and middleware
   handlers/   request handlers
 templates/    Askama HTML templates
