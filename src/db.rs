@@ -99,6 +99,14 @@ mod tests {
         .unwrap();
         assert_eq!(migrations_table, 1);
 
+        let app_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(app_tables, 2);
+
         let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&pool)
             .await
