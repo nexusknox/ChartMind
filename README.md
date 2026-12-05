@@ -11,6 +11,35 @@ and never places trades.
 > analysis are in place; chart conversations, market data and alerts are
 > added in later stages.
 
+## Quick start
+
+```sh
+cp .env.example .env      # then put your OpenAI key in OPENAI_API_KEY
+cargo run --release
+```
+
+Open <http://127.0.0.1:3000>, create an account and upload a chart. Details
+for each step follow below.
+
+## Using ChartMind
+
+1. **Create an account** at `/register` (email and a password of 8–128
+   characters). You are signed in and taken to your dashboard.
+2. **Upload a chart:** from the dashboard choose *Chart analysis* (or open
+   *Charts → Upload a chart*), pick a screenshot (PNG, JPEG or WebP) and
+   press *Upload and analyse*. Analysis usually takes a few seconds and can
+   take up to about two minutes.
+3. **Read the analysis:** the chart page shows the market direction and
+   structure, key levels, swing points, liquidity areas and patterns. Every
+   finding lists the *visible evidence*, the *interpretation* and a
+   confidence level, plus any uncertainties.
+4. **Revisit charts:** all your uploads are listed under *Charts*, newest
+   first. If an analysis failed, open the chart and press *Try again*.
+
+Without an OpenAI key the upload button reads *Upload* and charts are stored
+without analysis. Add the key and restart, then use *Analyse chart* on the
+chart's page.
+
 ## Requirements
 
 - [Rust](https://rustup.rs/) (stable, edition 2024 — Rust 1.85 or newer)
@@ -53,7 +82,7 @@ market data does not need an API key.
 ## Running locally
 
 ```sh
-cargo run
+cargo run            # or cargo run --release for a faster build
 ```
 
 Then open <http://127.0.0.1:3000>. The SQLite database file is created and
