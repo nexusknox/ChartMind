@@ -7,9 +7,9 @@ setups you define.
 ChartMind is a learning and analysis tool. It does not give financial advice
 and never places trades.
 
-> **Status:** early development. The web foundation and user accounts
-> (registration, login, logout and a protected dashboard) are in place;
-> analysis features are added in later stages.
+> **Status:** early development. User accounts, chart uploads and AI chart
+> analysis are in place; chart conversations, market data and alerts are
+> added in later stages.
 
 ## Requirements
 
@@ -34,11 +34,13 @@ cp .env.example .env
 | `APP_HOST`           | yes      |                                      | Address to listen on, e.g. `127.0.0.1`     |
 | `APP_PORT`           | yes      |                                      | Port to listen on, e.g. `3000`             |
 | `DATABASE_URL`       | yes      |                                      | SQLite URL, e.g. `sqlite://chartmind.db`   |
-| `OPENAI_API_KEY`     | later    |                                      | Needed once AI chart analysis is available |
+| `OPENAI_API_KEY`     | for AI   |                                      | Needed for AI chart analysis               |
 | `OPENAI_MODEL`       | no       | `gpt-4.1-mini`                       | Vision-capable OpenAI model                |
+| `OPENAI_BASE_URL`    | no       | `https://api.openai.com/v1`          | OpenAI API address (`http` only for localhost) |
 | `BINANCE_REST_URL`   | no       | `https://api.binance.com`            | Binance public REST API                    |
 | `BINANCE_WS_URL`     | no       | `wss://stream.binance.com:9443/ws`   | Binance public WebSocket API               |
 | `MAX_UPLOAD_SIZE_MB` | no       | `10`                                 | Chart upload limit (1–50)                  |
+| `UPLOAD_DIR`         | no       | `uploads`                            | Where uploaded chart images are stored     |
 | `RUST_LOG`           | no       | `info`                               | Log level filter                           |
 
 The application checks the configuration on startup and lists every problem
@@ -80,11 +82,42 @@ the login page.
 - With `APP_ENV=production` cookies are marked `Secure`, so run production
   behind HTTPS.
 
+## Chart analysis
+
+Signed-in users upload a chart screenshot at `/charts/new` (PNG, JPEG or
+WebP, up to `MAX_UPLOAD_SIZE_MB`). The server sends it to the OpenAI vision
+model and shows the analysis next to the chart at `/charts/{id}`. Earlier
+uploads are listed at `/charts`.
+
+- The analysis covers market direction, market structure, higher highs and
+  higher lows, lower highs and lower lows, breaks of structure, changes of
+  character, support and resistance, swing points, liquidity areas and chart
+  patterns. Each item separates the visible evidence from its interpretation
+  and carries a confidence level.
+- The model must reply with JSON matching a fixed schema. The server parses
+  and validates it before saving: unknown fields, missing explanations and
+  oversized replies are rejected; "confirmed" findings with low confidence
+  (or on a hard-to-read image) are downgraded to "possible"; price labels
+  that are not numbers read off the chart are dropped.
+- Uploads are checked by their content, not just their name, and saved under
+  a random file name in `UPLOAD_DIR`, which is not publicly served. Images
+  are sent only to their owner; other users get a 404.
+- If OpenAI fails (bad key, quota, rate limit, outage, invalid reply) the
+  chart is kept, the reason is shown, and the analysis can be retried.
+  Rate limits and server errors are retried once automatically.
+- Without `OPENAI_API_KEY` the app still runs and accepts uploads; the pages
+  explain that analysis is unavailable.
+
+Each analysis is one paid OpenAI API request with a high-detail image.
+
 ## Tests
 
 ```sh
 cargo test
 ```
+
+The tests never call the real OpenAI API; a small local server stands in
+for it.
 
 ## Project layout
 
@@ -96,11 +129,12 @@ src/
   db.rs       SQLite connection pool and migrations
   error.rs    handler error type and HTML error page
   auth.rs     session cookies, signed-in user extractors, CSRF protection
-  models/     database records and queries (users, sessions)
-  services/   business logic (password hashing)
+  models/     database records and queries (users, sessions, charts)
+  services/   business logic (passwords, uploads, analysis, OpenAI client)
   routes/     URL routing and middleware
   handlers/   request handlers
 templates/    Askama HTML templates
 static/       CSS and JavaScript
-tests/        HTTP integration tests
+tests/        HTTP integration tests (OpenAI is replaced by a local stand-in)
+uploads/      uploaded chart images (created at runtime, not committed)
 ```
