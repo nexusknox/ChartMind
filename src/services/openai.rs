@@ -16,13 +16,17 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::config::{Config, Secret};
+use crate::models::conversation::ChatMessage;
 use crate::services::analysis::{self, ChartAnalysis};
+use crate::services::conversation;
 
 /// Vision requests with a large image can take a while.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Enough room for a full structured analysis.
 const MAX_COMPLETION_TOKENS: u32 = 4000;
+/// Room for a conversational answer (the prompt asks for ~250 words).
+const MAX_ANSWER_TOKENS: u32 = 1500;
 /// Rate-limited or temporarily failing requests are retried once.
 const MAX_ATTEMPTS: u32 = 2;
 const DEFAULT_RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -82,6 +86,39 @@ impl AiError {
             }
         }
     }
+
+    /// Like [`AiError::user_message`], worded for a follow-up question.
+    pub fn question_message(&self) -> &'static str {
+        match self {
+            AiError::NotConfigured => {
+                "Questions are not available because no OpenAI API key is configured."
+            }
+            AiError::BadRequest(_) => "OpenAI could not process this question. Try rephrasing it.",
+            AiError::Timeout => "The answer took too long. Try again shortly.",
+            AiError::Refused => "The AI model declined to answer this question.",
+            AiError::Truncated | AiError::InvalidReply(_) => {
+                "The AI returned an incomplete answer. Try asking again."
+            }
+            other => other.user_message(),
+        }
+    }
+}
+
+/// Everything needed to answer one follow-up question about a chart.
+pub struct QuestionRequest<'a> {
+    pub image: &'a [u8],
+    pub content_type: &'a str,
+    /// The stored, validated initial analysis as JSON.
+    pub analysis_json: &'a str,
+    /// Recent messages, oldest first (see [`conversation::recent_history`]).
+    pub history: &'a [ChatMessage],
+    /// How many older messages were left out of `history`.
+    pub omitted: usize,
+    pub question: &'a str,
+}
+
+fn data_url(image: &[u8], content_type: &str) -> String {
+    format!("data:{content_type};base64,{}", BASE64.encode(image))
 }
 
 /// Talks to OpenAI. Cheap to clone (`reqwest::Client` is reference
@@ -153,12 +190,45 @@ impl OpenAiClient {
         image: &[u8],
         content_type: &str,
     ) -> Result<ChartAnalysis, AiError> {
-        let key = self.api_key.as_ref().ok_or(AiError::NotConfigured)?;
         let body = self.analysis_request(image, content_type);
+        let content = self.complete(&body).await?;
+        analysis::parse_and_validate(&content).map_err(|err| AiError::InvalidReply(err.to_string()))
+    }
+
+    /// Answers a follow-up question about a chart, using the image, the
+    /// initial analysis and the recent conversation. Returns plain text.
+    pub async fn answer_question(&self, request: &QuestionRequest<'_>) -> Result<String, AiError> {
+        let messages = conversation::request_messages(
+            &data_url(request.image, request.content_type),
+            request.analysis_json,
+            request.history,
+            request.omitted,
+            request.question,
+        );
+        let body = json!({
+            "model": self.model,
+            "max_completion_tokens": MAX_ANSWER_TOKENS,
+            "messages": messages,
+        });
+        let answer = self.complete(&body).await?;
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err(AiError::InvalidReply("empty answer".into()));
+        }
+        if answer.chars().count() > conversation::MAX_ANSWER_CHARS {
+            return Err(AiError::InvalidReply("answer too long".into()));
+        }
+        Ok(answer.to_owned())
+    }
+
+    /// Sends a request (retrying once when that can help) and returns the
+    /// text of the first choice.
+    async fn complete(&self, body: &Value) -> Result<String, AiError> {
+        let key = self.api_key.as_ref().ok_or(AiError::NotConfigured)?;
 
         let mut attempt = 1;
         let response = loop {
-            match self.send(key, &body).await {
+            match self.send(key, body).await {
                 Ok(response) => break response,
                 Err((err, Some(delay))) if attempt < MAX_ATTEMPTS => {
                     tracing::warn!(error = %err, ?delay, "retrying OpenAI request");
@@ -180,15 +250,14 @@ impl OpenAiClient {
         if choice.finish_reason.as_deref() == Some("length") {
             return Err(AiError::Truncated);
         }
-        let content = choice
+        choice
             .message
             .content
-            .ok_or_else(|| AiError::InvalidReply("empty content".into()))?;
-        analysis::parse_and_validate(&content).map_err(|err| AiError::InvalidReply(err.to_string()))
+            .ok_or_else(|| AiError::InvalidReply("empty content".into()))
     }
 
     fn analysis_request(&self, image: &[u8], content_type: &str) -> Value {
-        let data_url = format!("data:{content_type};base64,{}", BASE64.encode(image));
+        let data_url = data_url(image, content_type);
         json!({
             "model": self.model,
             "max_completion_tokens": MAX_COMPLETION_TOKENS,
