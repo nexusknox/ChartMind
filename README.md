@@ -7,9 +7,9 @@ setups you define.
 ChartMind is a learning and analysis tool. It does not give financial advice
 and never places trades.
 
-> **Status:** early development. User accounts, chart uploads and AI chart
-> analysis are in place; chart conversations, market data and alerts are
-> added in later stages.
+> **Status:** early development. User accounts, chart uploads, AI chart
+> analysis and follow-up conversations about each chart are in place;
+> annotated charts, market data and alerts are added in later stages.
 
 ## Quick start
 
@@ -33,8 +33,15 @@ for each step follow below.
    structure, key levels, swing points, liquidity areas and patterns. Every
    finding lists the *visible evidence*, the *interpretation* and a
    confidence level, plus any uncertainties.
-4. **Revisit charts:** all your uploads are listed under *Charts*, newest
-   first. If an analysis failed, open the chart and press *Try again*.
+4. **Ask follow-up questions:** below the analysis, type a question such as
+   *"Where is the break of structure?"* or *"Can you explain this chart as if
+   I were a beginner?"* and press *Ask*. ChartMind answers like a tutor,
+   looking at the chart and its analysis again, and corrects itself if you
+   point out a genuine mistake.
+5. **Revisit charts and conversations:** all your uploads are listed under
+   *Charts*, newest first, with how many questions you have asked. Open one
+   to continue its conversation. If an analysis failed, open the chart and
+   press *Try again*.
 
 Without an OpenAI key the upload button reads *Upload* and charts are stored
 without analysis. Add the key and restart, then use *Analyse chart* on the
@@ -138,6 +145,31 @@ uploads are listed at `/charts`.
   explain that analysis is unavailable.
 
 Each analysis is one paid OpenAI API request with a high-detail image.
+
+## Chart conversations
+
+Every chart has its own conversation, shown below its analysis at
+`/charts/{id}` and saved in the database. Only the chart's owner can read or
+add to it.
+
+- Questions can be asked once the chart has been analysed. They are limited
+  to 2,000 characters.
+- Each question is sent to OpenAI with the chart image, the stored initial
+  analysis and the recent part of the conversation: at most the last 6
+  questions and answers (16,000 characters). Older messages stay saved and
+  visible but are not resent, which keeps each request's size and cost
+  bounded; the model is told when earlier messages were left out.
+- The model is instructed to act as a tutor: explain in plain language,
+  point to visible evidence, admit what the screenshot cannot show, never
+  invent prices, re-check its first analysis instead of defending it, and
+  never give trade advice.
+- An answer is stored together with its question only when it arrives
+  complete. If OpenAI fails, the page shows why and keeps your question in
+  the form so you can resend it.
+- Answers are shown as plain text; nothing the model writes is treated as
+  HTML. Only question lengths are logged, never their text or the answers.
+
+Each question is one paid OpenAI API request that includes the chart image.
 
 ## Tests
 
