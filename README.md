@@ -8,8 +8,9 @@ ChartMind is a learning and analysis tool. It does not give financial advice
 and never places trades.
 
 > **Status:** early development. User accounts, chart uploads, AI chart
-> analysis and follow-up conversations about each chart are in place;
-> annotated charts, market data and alerts are added in later stages.
+> analysis with annotations drawn on the chart, and follow-up conversations
+> about each chart are in place; rule-based pattern detection, market data
+> and alerts are added in later stages.
 
 ## Quick start
 
@@ -33,6 +34,11 @@ for each step follow below.
    structure, key levels, swing points, liquidity areas and patterns. Every
    finding lists the *visible evidence*, the *interpretation* and a
    confidence level, plus any uncertainties.
+   Findings the AI could locate are drawn on the chart: numbered markers
+   match the numbers in the list, HH/HL/LH/LL points are labelled, solid
+   markers are confirmed and dashed ones possible. Hover over a finding to
+   highlight its marker, and use the checkboxes under the chart to show or
+   hide each kind of annotation.
 4. **Ask follow-up questions:** below the analysis, type a question such as
    *"Where is the break of structure?"* or *"Can you explain this chart as if
    I were a beginner?"* and press *Ask*. ChartMind answers like a tutor,
@@ -146,6 +152,39 @@ uploads are listed at `/charts`.
 
 Each analysis is one paid OpenAI API request with a high-detail image.
 
+## Annotated charts
+
+Where the model can locate a finding precisely, it also returns its
+position, and the chart page draws it over the uploaded image.
+
+- **Positions** are fractions of the whole image (`x` 0–1 from the left
+  edge, `y` 0–1 from the top), so they do not depend on the image size.
+  Shapes: a *point* (swing points, HH/HL/LH/LL), a horizontal *level*
+  (support/resistance, the level a BOS or CHoCH broke), a *zone*
+  (support/resistance zones, liquidity areas), a *segment* (trendlines,
+  necklines) and a *box* (the extent of a chart pattern).
+- **Only trustworthy positions are drawn.** The model is told to leave a
+  position out whenever it cannot point to it precisely. The server then
+  also drops positions that are malformed or implausible (not numbers, well
+  outside the image, pixel values, missing coordinates, shapes too small to
+  see or so large they mark nothing), positions of low-confidence findings,
+  HH/HL/LH/LL points of a sequence that is not present or is uncertain, and
+  every position on an image marked hard to read. The finding's text is
+  still shown, marked *Not drawn on the chart*.
+- **Alignment:** `static/js/annotations.js` lays an SVG exactly over the
+  image and sets its coordinate system to the image's natural size in
+  pixels, so markers stay on the same spot of the picture at any screen
+  size; the overlay is redrawn when the image is resized. It uses plain
+  JavaScript, no framework, and inserts labels as text, never HTML.
+- Without JavaScript the chart is shown without markers; every finding is
+  still described in the list.
+
+The markers are the AI's estimate of where things are. They are a reading
+aid, not exact price levels; check them against the chart.
+
+Charts analysed before annotations were added keep working and simply show
+no markers; use a new upload to get them.
+
 ## Chart conversations
 
 Every chart has its own conversation, shown below its analysis at
@@ -191,11 +230,12 @@ src/
   error.rs    handler error type and HTML error page
   auth.rs     session cookies, signed-in user extractors, CSRF protection
   models/     database records and queries (users, sessions, charts)
-  services/   business logic (passwords, uploads, analysis, OpenAI client)
+  services/   business logic (passwords, uploads, analysis, annotation
+              positions, conversations, OpenAI client)
   routes/     URL routing and middleware
   handlers/   request handlers
 templates/    Askama HTML templates
-static/       CSS and JavaScript
+static/       CSS and JavaScript (annotations.js draws the chart markers)
 tests/        HTTP integration tests (OpenAI is replaced by a local stand-in)
 uploads/      uploaded chart images (created at runtime, not committed)
 ```
