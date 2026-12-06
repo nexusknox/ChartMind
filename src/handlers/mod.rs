@@ -2,6 +2,7 @@
 //! and delegates real work to models and services.
 
 pub mod auth;
+pub mod candle_chart;
 pub mod chart_markers;
 pub mod charts;
 pub mod dashboard;
