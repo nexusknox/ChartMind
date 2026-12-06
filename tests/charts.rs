@@ -867,3 +867,152 @@ async fn long_conversations_send_only_recent_history() {
     assert!(page.body.contains("question 0") && page.body.contains("Recent answer."));
     client.cleanup().await;
 }
+
+// ---------------------------------------------------------------------------
+// Annotations drawn on the chart
+
+/// The markers JSON from the page's `data-annotations` attribute, with the
+/// HTML escaping the template applied undone (as the browser would).
+fn annotations(body: &str) -> Value {
+    let start = body
+        .find("data-annotations=\"")
+        .expect("no annotations attribute")
+        + "data-annotations=\"".len();
+    let end = start + body[start..].find('"').unwrap();
+    let decoded = body[start..end]
+        .replace("&#34;", "\"")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&#60;", "<")
+        .replace("&gt;", ">")
+        .replace("&#62;", ">")
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+    serde_json::from_str(&decoded).unwrap()
+}
+
+/// An analysis reply with positions for the BOS level, a pattern box and
+/// the HH/HL points.
+fn annotated_reply() -> Value {
+    let mut reply = analysis_reply();
+    reply["break_of_structure"][0]["annotation"] =
+        json!({ "shape": "level", "x1": 0.45, "y1": 0.32, "x2": 0.9, "y2": null });
+    let mut pattern = reply["break_of_structure"][0].clone();
+    pattern["label"] = json!("Bull flag");
+    pattern["status"] = json!("possible");
+    pattern["confidence"] = json!("medium");
+    pattern["annotation"] = json!({ "shape": "box", "x1": 0.6, "y1": 0.2, "x2": 0.85, "y2": 0.45 });
+    reply["chart_patterns"] = json!([pattern]);
+    reply["higher_highs_higher_lows"]["points"] = json!([
+        { "label": "HL", "x": 0.2, "y": 0.7 },
+        { "label": "HH", "x": 0.4, "y": 0.35 }
+    ]);
+    reply["lower_highs_lower_lows"]["points"] = json!([]);
+    reply
+}
+
+#[tokio::test]
+async fn analysis_positions_are_drawn_on_the_chart() {
+    let mock = MockOpenAi::default();
+    let url = mock.start().await;
+    mock.reply_analysis(annotated_reply());
+    let mut client = Client::new("annotated", Some(url)).await;
+    client.register("owner@example.com").await;
+    client.upload("chart.png", PNG).await;
+
+    // The model is asked for positions in the strict schema.
+    let (_, body) = &mock.requests()[0];
+    let schema = &body["response_format"]["json_schema"]["schema"];
+    let finding = &schema["properties"]["chart_patterns"]["items"];
+    assert!(
+        finding["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("annotation"))
+    );
+    assert!(
+        body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("fractions of the WHOLE image")
+    );
+
+    let page = client.get("/charts/1").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(r#"src="/static/js/annotations.js""#));
+    assert!(page.body.contains("2 points marked on chart"));
+    // Findings are numbered to match their markers.
+    assert!(page.body.contains(r#"id="finding-1" data-marker="1""#));
+    assert!(page.body.contains(r#"id="finding-2" data-marker="2""#));
+
+    let markers = annotations(&page.body);
+    let markers = markers.as_array().unwrap();
+    assert_eq!(markers.len(), 4);
+    assert_eq!(markers[0]["label"], "HL");
+    assert_eq!(markers[1]["label"], "HH");
+    assert_eq!(markers[2]["n"], 1);
+    assert_eq!(markers[2]["shape"], "level");
+    assert_eq!(markers[2]["category"], "bos");
+    assert_eq!(markers[2]["confirmed"], true);
+    assert_eq!(markers[3]["n"], 2);
+    assert_eq!(markers[3]["shape"], "box");
+    assert_eq!(markers[3]["confirmed"], false);
+    assert_eq!(markers[3]["x1"], 0.6);
+
+    let script = client.get("/static/js/annotations.js").await;
+    assert_eq!(script.status, StatusCode::OK);
+    assert!(script.body.contains("naturalWidth"));
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn untrustworthy_positions_are_not_drawn() {
+    let mock = MockOpenAi::default();
+    let url = mock.start().await;
+    let mut reply = annotated_reply();
+    // Pixel coordinates instead of fractions.
+    reply["break_of_structure"][0]["annotation"] =
+        json!({ "shape": "point", "x1": 640, "y1": 210, "x2": null, "y2": null });
+    // A low-confidence pattern keeps its text but loses its marker.
+    reply["chart_patterns"][0]["confidence"] = json!("low");
+    // HH/HL points on a sequence the model is unsure of.
+    reply["higher_highs_higher_lows"]["confidence"] = json!("low");
+    mock.reply_analysis(reply);
+    let mut client = Client::new("unreliable", Some(url)).await;
+    client.register("owner@example.com").await;
+    client.upload("chart.png", PNG).await;
+
+    let page = client.get("/charts/1").await;
+    assert_eq!(annotations(&page.body), json!([]));
+    assert!(page.body.contains("Bull flag"));
+    assert!(page.body.contains("Not drawn on the chart"));
+    assert!(
+        page.body
+            .contains("No finding could be located precisely enough")
+    );
+    assert!(!page.body.contains("data-marker="));
+    assert!(!page.body.contains("points marked on chart"));
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn marker_labels_cannot_inject_html() {
+    let mock = MockOpenAi::default();
+    let url = mock.start().await;
+    let mut reply = annotated_reply();
+    let hostile = r#""><script>alert(1)</script>"#;
+    reply["chart_patterns"][0]["label"] = json!(hostile);
+    mock.reply_analysis(reply);
+    let mut client = Client::new("annotation-escape", Some(url)).await;
+    client.register("owner@example.com").await;
+    client.upload("chart.png", PNG).await;
+
+    let page = client.get("/charts/1").await;
+    assert!(!page.body.contains("<script>alert(1)</script>"));
+    // The label survives intact as data for the script, which inserts it
+    // with textContent.
+    let markers = annotations(&page.body);
+    assert_eq!(markers[3]["label"], hostile);
+    client.cleanup().await;
+}
