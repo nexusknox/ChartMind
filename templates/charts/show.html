@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block content %}
+<script src="/static/js/annotations.js" defer></script>
 <section class="page-head page-head-row">
   <div>
     <h1>{{ chart.original_name }}</h1>
@@ -11,10 +12,22 @@
 
 <div class="chart-layout">
   <figure class="card chart-figure">
-    <a href="/charts/{{ chart.id }}/image" target="_blank" rel="noopener">
+    <div class="chart-canvas" data-annotations="{{ annotations_json }}">
       <img src="/charts/{{ chart.id }}/image" alt="Uploaded chart: {{ chart.original_name }}">
-    </a>
-    <figcaption class="muted">Open the image in a new tab to see it full size.</figcaption>
+    </div>
+    {% if marker_count > 0 %}
+    <div class="annotation-controls" hidden></div>
+    <noscript><p class="muted small">Turn on JavaScript to see the findings drawn on the chart.</p></noscript>
+    {% endif %}
+    <figcaption class="muted">
+      {% if marker_count > 0 %}
+      Markers show where the AI located each finding; their positions are approximate.
+      Dashed markers are possible, solid ones are confirmed on the chart.
+      {% else if analysis.is_some() %}
+      No finding could be located precisely enough to draw on the chart; see the descriptions instead.
+      {% endif %}
+      <a href="/charts/{{ chart.id }}/image" target="_blank" rel="noopener">Open the image full size</a>.
+    </figcaption>
   </figure>
 
   <section class="analysis" aria-label="Analysis">
@@ -50,7 +63,8 @@
 
       <div class="card">
         <h2>Higher highs and higher lows</h2>
-        <p><strong>{{ a.higher_highs_higher_lows.present.label() }}</strong> <span class="pill muted">{{ a.higher_highs_higher_lows.confidence.label() }}</span></p>
+        <p><strong>{{ a.higher_highs_higher_lows.present.label() }}</strong> <span class="pill muted">{{ a.higher_highs_higher_lows.confidence.label() }}</span>
+          {% if !a.higher_highs_higher_lows.points.is_empty() %}<span class="pill marker-pill">{{ a.higher_highs_higher_lows.points.len() }} points marked on chart</span>{% endif %}</p>
         <dl class="evidence">
           <dt>Visible evidence</dt><dd>{{ a.higher_highs_higher_lows.visible_evidence }}</dd>
           <dt>Interpretation</dt><dd>{{ a.higher_highs_higher_lows.interpretation }}</dd>
@@ -59,7 +73,8 @@
 
       <div class="card">
         <h2>Lower highs and lower lows</h2>
-        <p><strong>{{ a.lower_highs_lower_lows.present.label() }}</strong> <span class="pill muted">{{ a.lower_highs_lower_lows.confidence.label() }}</span></p>
+        <p><strong>{{ a.lower_highs_lower_lows.present.label() }}</strong> <span class="pill muted">{{ a.lower_highs_lower_lows.confidence.label() }}</span>
+          {% if !a.lower_highs_lower_lows.points.is_empty() %}<span class="pill marker-pill">{{ a.lower_highs_lower_lows.points.len() }} points marked on chart</span>{% endif %}</p>
         <dl class="evidence">
           <dt>Visible evidence</dt><dd>{{ a.lower_highs_lower_lows.visible_evidence }}</dd>
           <dt>Interpretation</dt><dd>{{ a.lower_highs_lower_lows.interpretation }}</dd>
@@ -73,13 +88,14 @@
         <p class="muted">{{ section.empty }}</p>
         {% else %}
         <ul class="findings">
-          {% for f in section.items %}
-          <li>
-            <h3>{{ f.label }}
+          {% for item in section.items %}
+          {% let f = item.f %}
+          <li{% if let Some(n) = item.marker %} id="finding-{{ n }}" data-marker="{{ n }}" tabindex="-1"{% endif %}>
+            <h3>{% if let Some(n) = item.marker %}<span class="marker-number" title="Marker {{ n }} on the chart">{{ n }}</span> {% endif %}{{ f.label }}
               <span class="pill {% if f.status.label() == "Possible" %}warn{% else %}ok{% endif %}">{{ f.status.label() }}</span>
               <span class="pill muted">{{ f.confidence.label() }}</span>
             </h3>
-            <p class="muted small">Where: {{ f.location }}{% if let Some(price) = f.price_label %} · Price shown on chart: {{ price }}{% endif %}</p>
+            <p class="muted small">Where: {{ f.location }}{% if let Some(price) = f.price_label %} · Price shown on chart: {{ price }}{% endif %}{% if item.marker.is_none() %} · Not drawn on the chart{% endif %}</p>
             <dl class="evidence">
               <dt>Visible evidence</dt><dd>{{ f.visible_evidence }}</dd>
               <dt>Interpretation</dt><dd>{{ f.interpretation }}</dd>

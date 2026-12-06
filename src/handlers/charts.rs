@@ -16,10 +16,11 @@ use crate::AppState;
 use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
 use crate::handlers::Nav;
+use crate::handlers::chart_markers::{self, FindingSection};
 use crate::models::chart::{self, Chart, ChartSummary, NewChart};
 use crate::models::conversation::{self, ChatMessage, Role};
 use crate::models::user::User;
-use crate::services::analysis::{ChartAnalysis, Finding};
+use crate::services::analysis::ChartAnalysis;
 use crate::services::conversation::{MAX_QUESTION_CHARS, clean_question, recent_history};
 use crate::services::openai::QuestionRequest;
 use crate::services::upload::{self, UploadError};
@@ -273,53 +274,6 @@ async fn run_analysis(state: &AppState, chart: &Chart, image: &[u8]) -> Result<(
     Ok(())
 }
 
-/// A titled list of findings on the chart page.
-struct FindingSection {
-    title: &'static str,
-    empty: &'static str,
-    items: Vec<Finding>,
-}
-
-fn sections(a: &ChartAnalysis) -> Vec<FindingSection> {
-    let section = |title, empty, items: &Vec<Finding>| FindingSection {
-        title,
-        empty,
-        items: items.clone(),
-    };
-    vec![
-        section(
-            "Break of Structure (BOS)",
-            "No break of structure identified.",
-            &a.break_of_structure,
-        ),
-        section(
-            "Change of Character (CHoCH)",
-            "No change of character identified.",
-            &a.change_of_character,
-        ),
-        section(
-            "Support and resistance",
-            "No clear support or resistance areas identified.",
-            &a.support_resistance,
-        ),
-        section(
-            "Swing highs and lows",
-            "No swing points identified.",
-            &a.swing_points,
-        ),
-        section(
-            "Possible liquidity areas",
-            "No liquidity areas identified.",
-            &a.liquidity_areas,
-        ),
-        section(
-            "Chart patterns",
-            "No recognisable chart pattern identified.",
-            &a.chart_patterns,
-        ),
-    ]
-}
-
 /// One message in the chart's conversation, ready for the template.
 struct MessageView {
     id: i64,
@@ -351,6 +305,9 @@ struct ShowTemplate {
     ai_available: bool,
     analysis: Option<ChartAnalysis>,
     sections: Vec<FindingSection>,
+    /// Markers to draw on the chart, as JSON (see `chart_markers`).
+    annotations_json: String,
+    marker_count: usize,
     analysed: Option<String>,
     model: Option<String>,
     failure: Option<String>,
@@ -428,6 +385,11 @@ async fn render_show(
 ) -> Result<Response, AppError> {
     let loaded = load_analysis(state, &chart).await?;
     let messages = conversation::messages_for_chart(&state.db, chart.id, user.id).await?;
+    let markers = loaded.analysis.as_ref().map(chart_markers::build);
+    let annotations_json = markers
+        .as_ref()
+        .map_or_else(|| "[]".to_owned(), |m| m.json());
+    let marker_count = markers.as_ref().map_or(0, |m| m.markers.len());
 
     let page = ShowTemplate {
         title: "Chart analysis",
@@ -436,7 +398,9 @@ async fn render_show(
         uploaded: pretty_time(&chart.created_at),
         size_kb: (chart.size_bytes + 1023) / 1024,
         ai_available: state.openai.is_configured(),
-        sections: loaded.analysis.as_ref().map(sections).unwrap_or_default(),
+        sections: markers.map(|m| m.sections).unwrap_or_default(),
+        annotations_json,
+        marker_count,
         analysis: loaded.analysis,
         analysed: loaded.analysed,
         model: loaded.model,
