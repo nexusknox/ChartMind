@@ -21,6 +21,7 @@ pub mod candle;
 mod reversal;
 pub mod samples;
 pub mod swings;
+mod triangle;
 
 pub use candle::{Candle, CandleError, SeriesError};
 pub use swings::{Swing, SwingKind};
@@ -234,7 +235,10 @@ pub(crate) struct Draft {
     pub kind: PatternKind,
     pub bias: Bias,
     pub points: Vec<KeyPoint>,
+    /// Lines extended to the end of the pattern (necklines, boundaries).
     pub lines: Vec<Line>,
+    /// Lines drawn exactly as given (a flag's pole, its box).
+    pub fixed_lines: Vec<Line>,
     pub criteria: Vec<Criterion>,
 }
 
@@ -259,6 +263,7 @@ impl Draft {
             .lines
             .into_iter()
             .map(|l| l.extended_to(end_index))
+            .chain(self.fixed_lines)
             .collect();
         let score = score(&self.criteria);
         DetectedPattern {
@@ -348,6 +353,7 @@ pub fn detect_with(candles: &[Candle], settings: Settings) -> Result<Analysis, S
         patterns.extend(reversal::double_tops(&ctx, side));
         patterns.extend(reversal::head_and_shoulders(&ctx, side));
     }
+    patterns.extend(triangle::triangles(&ctx));
     let mut patterns = remove_overlaps(patterns);
     patterns.sort_by(|a, b| {
         b.end_index
@@ -359,11 +365,14 @@ pub fn detect_with(candles: &[Candle], settings: Settings) -> Result<Analysis, S
 }
 
 /// When two detections of the same kind cover mostly the same candles,
-/// keeps only the higher-scoring one.
+/// keeps one: the version built from more swing points (for triangles, the
+/// most complete drawing of the shape), then the higher score.
 fn remove_overlaps(mut patterns: Vec<DetectedPattern>) -> Vec<DetectedPattern> {
     patterns.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
+        b.points
+            .len()
+            .cmp(&a.points.len())
+            .then(b.score.cmp(&a.score))
             .then((b.end_index - b.start_index).cmp(&(a.end_index - a.start_index)))
     });
     let mut kept: Vec<DetectedPattern> = Vec::new();

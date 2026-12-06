@@ -191,6 +191,7 @@ pub(crate) fn double_tops(ctx: &Context, side: Side) -> Vec<DetectedPattern> {
                 end_index: p2.index,
                 end_price: trough.price,
             }],
+            fixed_lines: vec![],
             criteria,
         };
         found.push(draft.finish(outcome, ctx));
@@ -331,6 +332,7 @@ pub(crate) fn head_and_shoulders(ctx: &Context, side: Side) -> Vec<DetectedPatte
                 .map(|(sw, label)| point(label, *sw))
                 .collect(),
             lines: vec![neckline],
+            fixed_lines: vec![],
             criteria,
         };
         found.push(draft.finish(outcome, ctx));
