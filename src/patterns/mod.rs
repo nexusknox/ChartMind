@@ -18,6 +18,7 @@
 //! patterns fail often, and nothing here predicts what price will do.
 
 pub mod candle;
+mod flag;
 mod reversal;
 pub mod samples;
 pub mod swings;
@@ -352,6 +353,7 @@ pub fn detect_with(candles: &[Candle], settings: Settings) -> Result<Analysis, S
     for side in [Side::Top, Side::Bottom] {
         patterns.extend(reversal::double_tops(&ctx, side));
         patterns.extend(reversal::head_and_shoulders(&ctx, side));
+        patterns.extend(flag::flags(&ctx, side));
     }
     patterns.extend(triangle::triangles(&ctx));
     let mut patterns = remove_overlaps(patterns);
@@ -471,6 +473,24 @@ pub(crate) fn scan_breakout(
     Outcome::Developing
 }
 
+/// Least-squares slope of `values` per step.
+fn slope(values: &[f64]) -> f64 {
+    let n = values.len() as f64;
+    if values.len() < 2 {
+        return 0.0;
+    }
+    let mean_x = (n - 1.0) / 2.0;
+    let mean_y = values.iter().sum::<f64>() / n;
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for (i, y) in values.iter().enumerate() {
+        let dx = i as f64 - mean_x;
+        num += dx * (y - mean_y);
+        den += dx * dx;
+    }
+    num / den
+}
+
 /// Formats a ratio as a whole percentage for criterion details.
 fn pct(ratio: f64) -> String {
     format!("{:.0}%", ratio * 100.0)
@@ -482,6 +502,13 @@ mod tests {
 
     fn criterion(weight: u32, value: f64) -> Criterion {
         Criterion::new("test", weight, value, String::new())
+    }
+
+    #[test]
+    fn slope_of_a_straight_line() {
+        assert_eq!(slope(&[1.0, 3.0, 5.0, 7.0]), 2.0);
+        assert_eq!(slope(&[4.0, 4.0, 4.0]), 0.0);
+        assert_eq!(slope(&[9.0]), 0.0);
     }
 
     #[test]
@@ -553,6 +580,73 @@ mod tests {
             detect(&candles[..5]),
             Err(SeriesError::TooFew { .. })
         ));
+    }
+
+    #[test]
+    fn every_sample_shows_its_pattern() {
+        for sample in samples::SAMPLES {
+            let analysis = detect(&sample.candles()).unwrap();
+            let names: Vec<_> = analysis
+                .patterns
+                .iter()
+                .map(|p| (p.kind.name(), p.status.label(), p.score))
+                .collect();
+            println!("{}: {names:?}", sample.slug);
+            assert!(
+                analysis
+                    .patterns
+                    .iter()
+                    .any(|p| p.kind.name() == sample.name && p.status == Status::Confirmed),
+                "{}: {names:?}",
+                sample.slug
+            );
+        }
+    }
+
+    /// A noisy random walk from a fixed seed: no panics, sane output.
+    #[test]
+    fn noisy_series_of_maximum_length() {
+        let mut seed: u64 = 42;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
+        let mut price = 1000.0;
+        let candles: Vec<Candle> = (0..candle::MAX_CANDLES)
+            .map(|_| {
+                let open = price;
+                price = (price + next() * 20.0).max(10.0);
+                let close = price;
+                Candle {
+                    open,
+                    high: open.max(close) + next().abs() * 8.0,
+                    low: (open.min(close) - next().abs() * 8.0).max(1.0),
+                    close,
+                }
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let analysis = detect(&candles).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!analysis.swings.is_empty());
+        for p in &analysis.patterns {
+            assert!(p.start_index <= p.end_index && p.end_index < candles.len());
+            assert!(p.score <= 100);
+            assert_eq!(p.criteria.iter().map(|c| c.weight).sum::<u32>(), 100);
+            assert_eq!(p.status == Status::Confirmed, p.breakout.is_some());
+            for line in &p.lines {
+                assert!(line.start_price.is_finite() && line.end_price.is_finite());
+            }
+        }
+        // Most recent first.
+        assert!(
+            analysis
+                .patterns
+                .windows(2)
+                .all(|w| w[0].end_index >= w[1].end_index)
+        );
     }
 
     #[test]
