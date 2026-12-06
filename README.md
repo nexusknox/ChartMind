@@ -8,9 +8,10 @@ ChartMind is a learning and analysis tool. It does not give financial advice
 and never places trades.
 
 > **Status:** early development. User accounts, chart uploads, AI chart
-> analysis with annotations drawn on the chart, and follow-up conversations
-> about each chart are in place; rule-based pattern detection, market data
-> and alerts are added in later stages.
+> analysis with annotations drawn on the chart, follow-up conversations
+> about each chart and a rule-based pattern scanner for OHLC candle data are
+> in place; live Binance market data, monitoring and alerts are added in
+> later stages.
 
 ## Quick start
 
@@ -48,6 +49,12 @@ for each step follow below.
    *Charts*, newest first, with how many questions you have asked. Open one
    to continue its conversation. If an analysis failed, open the chart and
    press *Try again*.
+
+6. **Scan candle data for patterns:** open *Patterns* in the menu (or
+   *Pattern scanner* on the dashboard), choose a CSV file of OHLC candles or
+   one of the built-in samples, and press *Scan for patterns*. The results
+   page draws the candles, shades each detected pattern and lists its swing
+   points, lines, breakout and score. This part needs no OpenAI key.
 
 Without an OpenAI key the upload button reads *Upload* and charts are stored
 without analysis. Add the key and restart, then use *Analyse chart* on the
@@ -210,6 +217,69 @@ add to it.
 
 Each question is one paid OpenAI API request that includes the chart image.
 
+## Pattern scanner (rule-based)
+
+`/patterns` runs ChartMind's deterministic pattern engine on OHLC candles.
+It uses no AI: the same candles always give the same result, and every
+detection shows the measurements behind it. The engine lives in
+`src/patterns/` and has no knowledge of HTTP, so later stages (live market
+data, monitoring) can call it directly.
+
+**Input.** Upload a CSV file (up to 512 KB and 2,000 candles, at least 20),
+oldest row first, or pick one of the built-in samples, which can also be
+downloaded from the form to see the format:
+
+```text
+time,open,high,low,close
+2026-01-01 00:00,100.0,101.2,99.4,100.8
+2026-01-01 01:00,100.8,102.0,100.1,101.6
+```
+
+With a header row the columns can be in any order: `open`, `high`, `low` and
+`close` are required, a `time`/`date`/`timestamp`/`open_time` column is
+optional and other columns are ignored. Without a header, use
+`time,open,high,low,close` followed by any extra columns (so Binance kline
+exports work as they are) or just `open,high,low,close`. Every row is
+checked: prices must be finite and positive, the high and low must contain
+the open and close, and numeric or ISO-style times must increase. Errors
+name the offending line. Uploaded data is analysed in memory and not stored.
+
+**How detection works.**
+
+1. *Swing points.* A candle is a swing high when its high is above the 3
+   candles before it and not below the 3 after it (lows mirror this). Swings
+   are therefore only reported once 3 later candles confirm them. Runs of
+   highs or lows are reduced to the most extreme one, giving an alternating
+   high-low sequence.
+2. *Scale.* Sizes are measured against the average true range (ATR, the
+   mean candle range over 14 candles) or the pattern's own height, so the
+   rules work for any price level.
+3. *Pattern rules* on consecutive swings:
+
+   | Pattern | Shape rule | Confirmed when |
+   |---|---|---|
+   | Double top / bottom | Two highs (lows) within 20% of the pattern height of each other, at least 5 candles apart, height at least 2 ATR | a close beyond the dip (bounce) between them |
+   | Head and shoulders / inverse | Middle high (low) beyond both shoulders, shoulders within 30% of the height, both shoulders beyond the neckline through the two inner swings | a close beyond the neckline |
+   | Ascending / descending triangle | 5–7 swings: one boundary flat (within 10% of the starting width), the other rising (falling) by at least 5% per touch, range contracting, closes inside the lines | a close beyond the flat boundary (a break of the sloped one rejects the pattern) |
+   | Symmetrical triangle | 5–7 swings with falling highs and rising lows | a close outside either line (the direction sets the bias) |
+   | Bullish / bearish flag | A pole of at least 4 ATR within 15 candles, then a 3–20 candle pause that gives back at most 40% of the pole | a close beyond the tip of the pole |
+
+4. *Status.* A pattern is **developing** while the shape is in place but no
+   candle has closed beyond its breakout level, and **confirmed** once one
+   has. A close through the opposite side, or no breakout within a set
+   number of candles, discards the pattern instead.
+5. *Score.* Each pattern gets 0–100 from named, weighted criteria (for
+   example *Matching extremes*, *Prior trend*, *Strong pole*, *Breakout*).
+   The results page lists every criterion with its weight, how far it was
+   met and the measurement behind it. 70+ reads as strong, 45–69 moderate.
+
+The exact thresholds are documented constants at the top of
+`src/patterns/reversal.rs`, `triangle.rs` and `flag.rs`.
+
+Detections describe past price action. They are not forecasts: patterns
+fail often, and the "traditionally bullish/bearish" label is how traders
+conventionally read a shape, not a prediction.
+
 ## Tests
 
 ```sh
@@ -217,7 +287,9 @@ cargo test
 ```
 
 The tests never call the real OpenAI API; a small local server stands in
-for it.
+for it. The pattern engine is tested with hand-built candle series for each
+pattern, near-misses that must not match, invalid candles, flat data and a
+5,000-candle random walk.
 
 ## Project layout
 
@@ -230,8 +302,10 @@ src/
   error.rs    handler error type and HTML error page
   auth.rs     session cookies, signed-in user extractors, CSRF protection
   models/     database records and queries (users, sessions, charts)
+  patterns/   deterministic pattern engine: candle validation, swing
+              points, pattern rules, scoring, built-in samples
   services/   business logic (passwords, uploads, analysis, annotation
-              positions, conversations, OpenAI client)
+              positions, conversations, OpenAI client, candle CSV parsing)
   routes/     URL routing and middleware
   handlers/   request handlers
 templates/    Askama HTML templates
