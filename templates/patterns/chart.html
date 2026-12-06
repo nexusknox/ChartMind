@@ -21,13 +21,13 @@
     {% for l in chart.lines %}
     <line class="cc-line{% if l.structural %} structural{% endif %}" x1="{{ l.x1 }}" y1="{{ l.y1 }}" x2="{{ l.x2 }}" y2="{{ l.y2 }}"><title>{{ l.label }}</title></line>
     {% endfor %}
-    {% for p in chart.points %}
-    <circle class="cc-point" cx="{{ p.x }}" cy="{{ p.y }}" r="4"><title>{{ p.label }}</title></circle>
-    <text class="cc-point-label" x="{{ p.x }}" y="{{ p.text_y }}" text-anchor="middle">{{ p.label }}</text>
-    {% endfor %}
     {% if let Some(b) = chart.breakout %}
     <circle class="cc-breakout" cx="{{ b.x }}" cy="{{ b.y }}" r="6"><title>{{ b.label }}</title></circle>
     {% endif %}
   </g>
+  {% for p in chart.points %}
+  <circle class="cc-point" cx="{{ p.x }}" cy="{{ p.y }}" r="4"><title>{{ p.label }}</title></circle>
+  <text class="cc-point-label" x="{{ p.x }}" y="{{ p.text_y }}" text-anchor="middle">{{ p.label }}</text>
+  {% endfor %}
 </svg>
 {% endmacro %}

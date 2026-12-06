@@ -90,12 +90,14 @@ struct Scale {
 }
 
 impl Scale {
-    fn new(candles: &[Candle], range: &Range<usize>, height: f64) -> Self {
+    /// `padding` is the share of the price range left free above and
+    /// below the candles (room for labels).
+    fn new(candles: &[Candle], range: &Range<usize>, height: f64, padding: f64) -> Self {
         let visible = &candles[range.clone()];
         let hi = visible.iter().map(|c| c.high).fold(f64::MIN, f64::max);
         let lo = visible.iter().map(|c| c.low).fold(f64::MAX, f64::min);
         // Flat data still needs a non-zero range.
-        let pad = ((hi - lo) * 0.06).max(hi.abs() * 0.001).max(1e-9);
+        let pad = ((hi - lo) * padding).max(hi.abs() * 0.001).max(1e-9);
         Scale {
             start: range.start,
             slot: (PLOT_RIGHT - PLOT_LEFT) / range.len().max(1) as f64,
@@ -119,9 +121,10 @@ fn base(
     candles: &[Candle],
     range: Range<usize>,
     height: f64,
+    padding: f64,
     fmt_price: &dyn Fn(f64) -> String,
 ) -> (CandleChart, Scale) {
-    let scale = Scale::new(candles, &range, height);
+    let scale = Scale::new(candles, &range, height, padding);
     let body_width = (scale.slot * 0.7).max(0.6);
     let marks = range
         .clone()
@@ -182,6 +185,7 @@ pub fn overview(
         candles,
         0..candles.len(),
         340.0,
+        0.06,
         fmt_price,
     );
     chart.spans = patterns
@@ -223,7 +227,8 @@ pub fn pattern_detail(
         format!("pattern-{number}"),
         candles,
         start..end,
-        260.0,
+        280.0,
+        0.15,
         fmt_price,
     );
 
