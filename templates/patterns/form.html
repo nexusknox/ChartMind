@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head">
+  <h1>Pattern scanner</h1>
+  <p class="muted">Finds classic chart patterns in OHLC candle data using fixed, explicit rules. No AI is involved: the same candles always give the same result, and every detection shows the measurements behind it.</p>
+</section>
+
+<div class="scanner-layout">
+  <section class="card scanner-card">
+    <h2>Scan candles</h2>
+    {% if let Some(error) = error %}
+    <div class="form-errors" role="alert"><p>{{ error }}</p></div>
+    {% endif %}
+    <form method="post" action="/patterns" enctype="multipart/form-data" class="stack-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="candles">CSV file</label>
+      <input id="candles" name="candles" type="file" accept=".csv,text/csv,text/plain">
+      <small class="muted">Up to {{ max_kb }} KB and {{ max_rows }} candles, at least {{ min_rows }}.</small>
+
+      <label for="sample">Or try a sample</label>
+      <select id="sample" name="sample">
+        <option value="">Choose a sample…</option>
+        {% for s in samples %}
+        <option value="{{ s.slug }}">{{ s.name }}</option>
+        {% endfor %}
+      </select>
+      <small class="muted">If you choose a file, it is used instead of the sample.</small>
+
+      <button type="submit" class="button">Scan for patterns</button>
+    </form>
+  </section>
+
+  <section class="card format-card">
+    <h2>CSV format</h2>
+    <p>One candle per row, oldest first, comma separated. A header row is recommended:</p>
+    <pre><code>time,open,high,low,close
+2026-01-01 00:00,100.0,101.2,99.4,100.8
+2026-01-01 01:00,100.8,102.0,100.1,101.6</code></pre>
+    <ul class="small muted">
+      <li>Columns can be in any order when there is a header; <code>open</code>, <code>high</code>, <code>low</code> and <code>close</code> are required, a <code>time</code> or <code>date</code> column is optional and other columns are ignored.</li>
+      <li>Without a header, use <code>time,open,high,low,close</code> (extra columns after these are ignored, so Binance kline exports work) or just <code>open,high,low,close</code>.</li>
+      <li>Prices must be positive numbers, and each high and low must contain the open and close.</li>
+    </ul>
+    <p class="small">Download a sample to see the format:
+      {% for s in samples %}<a href="/patterns/samples/{{ s.slug }}.csv">{{ s.name }}</a>{% if !loop.last %} · {% endif %}{% endfor %}
+    </p>
+  </section>
+</div>
+
+<section class="card rules-card">
+  <h2>What the scanner looks for</h2>
+  <dl class="rule-list">
+    {% for k in kinds %}
+    <dt>{{ k.name }}</dt>
+    <dd>{{ k.rule }}</dd>
+    {% endfor %}
+  </dl>
+  <p class="small muted">A pattern is <strong>developing</strong> while its shape is in place but no candle has closed beyond its breakout level, and <strong>confirmed</strong> once one has. Each detection gets a score from 0 to 100, the weighted sum of named criteria such as how closely two peaks match or how strong a flag's pole is; the result page shows every criterion and its measurement.</p>
+</section>
+
+<p class="notice">
+  A detected pattern describes what price has already done. Patterns fail often and do not predict future prices. This is a learning tool, not financial advice.
+</p>
+{% endblock %}

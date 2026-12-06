@@ -29,7 +29,12 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "Chart conversations",
         description: "Ask follow-up questions about any of your charts.",
-        href: None,
+        href: Some("/charts"),
+    },
+    Tool {
+        name: "Pattern scanner",
+        description: "Find double tops, triangles, flags and more in OHLC candle data using explicit, rule-based detection.",
+        href: Some("/patterns"),
     },
     Tool {
         name: "Market monitoring",

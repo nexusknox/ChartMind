@@ -8,6 +8,7 @@ pub mod charts;
 pub mod dashboard;
 pub mod health;
 pub mod home;
+pub mod patterns;
 
 use crate::auth::CsrfToken;
 use crate::models::user::User;

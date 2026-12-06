@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% import "patterns/chart.html" as charts %}
+
+{% block content %}
+<section class="page-head page-head-row">
+  <div>
+    <h1>Pattern scan results</h1>
+    <p class="muted">{{ source }} · {{ candle_count }} candles from {{ first_time }} to {{ last_time }} · {{ swing_count }} swing points</p>
+  </div>
+  <a class="button secondary" href="/patterns">Scan other data</a>
+</section>
+
+<figure class="card chart-card">
+  {% call charts::candle_chart(overview) %}{% endcall %}
+  <figcaption class="muted small">{% if patterns.is_empty() %}All candles in the data.{% else %}Shaded areas are numbered to match the patterns listed below.{% endif %}</figcaption>
+</figure>
+
+{% if patterns.is_empty() %}
+<section class="card">
+  <h2>No patterns found</h2>
+  <p>None of the nine patterns met all of its rules in this data. That is a normal result: most stretches of price action are not clean patterns. Try a longer series, or one of the samples to see what a detection looks like.</p>
+</section>
+{% else %}
+<p class="scan-summary">{{ patterns.len() }} pattern{% if patterns.len() != 1 %}s{% endif %} found: {{ confirmed_count }} confirmed, {{ developing_count }} developing. Most recent first.</p>
+
+{% for p in patterns %}
+<article class="card pattern-card" id="pattern-{{ p.number }}">
+  <header class="pattern-head">
+    <h2><span class="pattern-number">{{ p.number }}</span> {{ p.name }}</h2>
+    <p class="pattern-tags">
+      <span class="pill {% if p.confirmed %}ok{% else %}warn{% endif %}">{{ p.status }}</span>
+      <span class="pill muted">Score {{ p.score }}/100 · {{ p.quality }}</span>
+      <span class="pill muted">{{ p.bias }}</span>
+    </p>
+  </header>
+  <p class="muted small">{{ p.rule }}</p>
+  <p>
+    Candles {{ p.first_candle }}–{{ p.last_candle }} ({{ p.first_time }} to {{ p.last_time }}).
+    {% if let Some(b) = p.breakout %}
+    Confirmed by the close of candle {{ b.candle }} at {{ b.price }}.
+    {% else %}
+    Not confirmed: no candle has closed beyond the breakout level yet, so the pattern may still complete or fail.
+    {% endif %}
+  </p>
+
+  <figure class="pattern-chart">
+    {% call charts::candle_chart(p.chart) %}{% endcall %}
+  </figure>
+
+  <div class="pattern-tables">
+    <div class="table-wrap">
+      <table>
+        <caption>Key points</caption>
+        <thead><tr><th scope="col">Point</th><th scope="col">Candle</th><th scope="col">Time</th><th scope="col">Price</th></tr></thead>
+        <tbody>
+          {% for pt in p.points %}
+          <tr><td>{{ pt.label }}</td><td>{{ pt.candle }}</td><td>{{ pt.time }}</td><td class="num">{{ pt.price }}</td></tr>
+          {% endfor %}
+          {% if let Some(b) = p.breakout %}
+          <tr class="breakout-row"><td>{{ b.label }}</td><td>{{ b.candle }}</td><td>{{ b.time }}</td><td class="num">{{ b.price }}</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <caption>Lines and levels</caption>
+        <thead><tr><th scope="col">Line</th><th scope="col">From</th><th scope="col">To</th></tr></thead>
+        <tbody>
+          {% for l in p.lines %}
+          <tr><td>{{ l.label }}</td><td>{{ l.from }}</td><td>{{ l.to }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="criteria-table">
+      <caption>How the score of {{ p.score }} was reached</caption>
+      <thead><tr><th scope="col">Criterion</th><th scope="col">Weight</th><th scope="col">Met</th><th scope="col">Points</th><th scope="col">Measurement</th></tr></thead>
+      <tbody>
+        {% for c in p.criteria %}
+        <tr><td>{{ c.name }}</td><td class="num">{{ c.weight }}</td><td class="num">{{ c.percent }}%</td><td class="num">{{ c.points }}</td><td>{{ c.detail }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</article>
+{% endfor %}
+{% endif %}
+
+<p class="notice">
+  Detections describe past price action using fixed rules. They are not forecasts: patterns fail often, and nothing here predicts what price will do next. This is a learning tool, not financial advice.
+</p>
+{% endblock %}
