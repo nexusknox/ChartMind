@@ -2,6 +2,7 @@
 
 pub mod analysis;
 pub mod annotation;
+pub mod candle_csv;
 pub mod conversation;
 pub mod openai;
 pub mod password;
