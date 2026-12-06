@@ -261,3 +261,80 @@ code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-
 @media (max-width: 640px) {
   .message { max-width: 100%; }
 }
+
+/* Chart annotations: an SVG laid exactly over the chart image. */
+.chart-canvas { position: relative; line-height: 0; }
+.chart-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ann { color: #e6e9ed; }
+.ann-point { fill: currentColor; fill-opacity: 0.35; stroke: currentColor; }
+.ann-line { stroke: currentColor; stroke-linecap: round; }
+.ann-zone { fill: currentColor; fill-opacity: 0.16; stroke: currentColor; stroke-opacity: 0.8; }
+.ann-box { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; }
+.ann-label {
+  fill: currentColor;
+  stroke: rgba(10, 14, 18, 0.85);
+  paint-order: stroke;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-weight: 600;
+}
+.ann.active .ann-line, .ann.active .ann-point, .ann.active .ann-zone, .ann.active .ann-box {
+  stroke-opacity: 1;
+  fill-opacity: 0.4;
+}
+.ann.active { filter: drop-shadow(0 0 3px currentColor); }
+
+.cat-rising { color: #22c55e; }
+.cat-falling { color: #ef4444; }
+.cat-bos { color: #3b82f6; }
+.cat-choch { color: #f59e0b; }
+.cat-sr { color: #a78bfa; }
+.cat-swing { color: #e6e9ed; }
+.cat-liquidity { color: #22d3ee; }
+.cat-pattern { color: #f472b6; }
+
+.annotation-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 10px;
+  font-size: 0.82rem;
+}
+.annotation-controls .toggle { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.annotation-controls .toggle-all { font-weight: 600; color: var(--text); }
+.annotation-controls .swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.annotation-controls .toggle:not(.toggle-all) { color: var(--muted); }
+.annotation-controls .toggle.cat-rising .swatch { background: #22c55e; }
+.annotation-controls .toggle.cat-falling .swatch { background: #ef4444; }
+.annotation-controls .toggle.cat-bos .swatch { background: #3b82f6; }
+.annotation-controls .toggle.cat-choch .swatch { background: #f59e0b; }
+.annotation-controls .toggle.cat-sr .swatch { background: #a78bfa; }
+.annotation-controls .toggle.cat-swing .swatch { background: #e6e9ed; }
+.annotation-controls .toggle.cat-liquidity .swatch { background: #22d3ee; }
+.annotation-controls .toggle.cat-pattern .swatch { background: #f472b6; }
+
+.marker-number {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.5em;
+  height: 1.5em;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+.pill.marker-pill { color: var(--accent); border-color: var(--accent); }
+.findings li[data-marker]:hover, .findings li[data-marker]:focus-within { background: var(--surface-2); }
