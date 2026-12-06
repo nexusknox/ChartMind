@@ -10,12 +10,16 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::services::annotation::{self, Annotation, SwingMark};
+
 /// Longest accepted text field, in characters.
 const MAX_TEXT: usize = 1500;
 const MAX_LABEL: usize = 120;
 const MAX_PRICE_LABEL: usize = 40;
 /// Most items accepted in any one list.
 const MAX_ITEMS: usize = 12;
+/// Most swing points kept per sequence; extras are dropped.
+const MAX_POINTS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +95,10 @@ pub struct SequenceAssessment {
     pub confidence: Confidence,
     pub visible_evidence: String,
     pub interpretation: String,
+    /// The labelled swing points, for drawing on the chart. Analyses saved
+    /// before positions existed have none.
+    #[serde(default)]
+    pub points: Vec<SwingMark>,
 }
 
 /// One identified item: a BOS, a support level, a pattern, and so on.
@@ -106,6 +114,11 @@ pub struct Finding {
     pub price_label: Option<String>,
     pub visible_evidence: String,
     pub interpretation: String,
+    /// Where to draw the finding on the chart, or `None` when the position
+    /// is unknown or not trustworthy (see [`annotation`]). Analyses saved
+    /// before positions existed have none.
+    #[serde(default)]
+    pub annotation: Option<Annotation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,8 +153,14 @@ pub enum ValidationError {
     TooMany(String),
 }
 
-/// The system instructions sent with every analysis request.
-pub const SYSTEM_PROMPT: &str = "\
+/// The system instructions sent with every analysis request: the analysis
+/// rules plus how to give positions on the image.
+pub fn system_prompt() -> String {
+    format!("{SYSTEM_PROMPT}\n\n{}", annotation::PROMPT_RULES)
+}
+
+/// The analysis rules, without the position instructions.
+const SYSTEM_PROMPT: &str = "\
 You are a careful technical analysis assistant. You explain what a chart screenshot shows; \
 you never give financial advice, trade recommendations, entries, targets or stop losses.
 
@@ -176,7 +195,9 @@ pub const USER_PROMPT: &str = "\
 Analyse this chart screenshot. Identify and explain: overall market direction; market \
 structure; higher highs and higher lows; lower highs and lower lows; breaks of structure; \
 changes of character; support and resistance areas; swing highs and swing lows; possible \
-liquidity areas; and recognisable chart patterns. Reply with JSON only, following the schema.";
+liquidity areas; and recognisable chart patterns. Where you can locate a finding precisely, \
+give its position on the image; otherwise leave it out. Reply with JSON only, following the \
+schema.";
 
 /// JSON Schema for the model's reply, in the strict form OpenAI's
 /// structured outputs require (every property required, no extras).
@@ -187,7 +208,7 @@ pub fn json_schema() -> Value {
         "type": "object",
         "additionalProperties": false,
         "required": ["label", "status", "confidence", "location", "price_label",
-                     "visible_evidence", "interpretation"],
+                     "visible_evidence", "interpretation", "annotation"],
         "properties": {
             "label": text,
             "status": { "type": "string", "enum": ["confirmed", "possible"] },
@@ -195,19 +216,21 @@ pub fn json_schema() -> Value {
             "location": text,
             "price_label": { "type": ["string", "null"] },
             "visible_evidence": text,
-            "interpretation": text
+            "interpretation": text,
+            "annotation": annotation::annotation_schema()
         }
     });
     let findings = json!({ "type": "array", "items": finding });
     let sequence = json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["present", "confidence", "visible_evidence", "interpretation"],
+        "required": ["present", "confidence", "visible_evidence", "interpretation", "points"],
         "properties": {
             "present": { "type": "string", "enum": ["yes", "no", "unclear"] },
             "confidence": confidence,
             "visible_evidence": text,
-            "interpretation": text
+            "interpretation": text,
+            "points": annotation::points_schema()
         }
     });
     json!({
@@ -309,6 +332,15 @@ fn check_finding(f: &mut Finding, field: &str, poor_image: bool) -> Result<(), V
     if f.status == FindingStatus::Confirmed && (f.confidence == Confidence::Low || poor_image) {
         f.status = FindingStatus::Possible;
     }
+
+    // A marker drawn on the chart looks precise, so only keep positions for
+    // findings the model is reasonably sure of on a readable image, and only
+    // if the coordinates themselves make sense.
+    f.annotation = if f.confidence == Confidence::Low || poor_image {
+        None
+    } else {
+        f.annotation.take().and_then(Annotation::validated)
+    };
     Ok(())
 }
 
@@ -322,6 +354,24 @@ fn check_findings(
     }
     list.iter_mut()
         .try_for_each(|f| check_finding(f, field, poor_image))
+}
+
+/// Keeps only swing points that can be drawn honestly: the sequence must be
+/// present with at least medium confidence on a readable chart, and each
+/// point must carry a label belonging to this sequence (HH/HL for rising,
+/// LH/LL for falling) and a plausible position.
+fn keep_trustworthy_points(seq: &mut SequenceAssessment, rising: bool, unreadable: bool) {
+    if unreadable || seq.present != Presence::Yes || seq.confidence == Confidence::Low {
+        seq.points.clear();
+        return;
+    }
+    seq.points = seq
+        .points
+        .iter()
+        .filter(|p| p.label.is_rising() == rising)
+        .filter_map(|p| p.validated())
+        .take(MAX_POINTS)
+        .collect();
 }
 
 /// Parses the model's JSON reply and validates it. On success the returned
@@ -395,6 +445,8 @@ pub fn parse_and_validate(raw: &str) -> Result<ChartAnalysis, ValidationError> {
     }
 
     let poor = a.image_quality.readability == Readability::Poor;
+    keep_trustworthy_points(&mut a.higher_highs_higher_lows, true, poor || !a.is_chart);
+    keep_trustworthy_points(&mut a.lower_highs_lower_lows, false, poor || !a.is_chart);
     check_findings(&mut a.break_of_structure, "break_of_structure", poor)?;
     check_findings(&mut a.change_of_character, "change_of_character", poor)?;
     check_findings(&mut a.support_resistance, "support_resistance", poor)?;
@@ -492,13 +544,19 @@ mod tests {
             "location": "middle of the chart",
             "price_label": " 64,250 ",
             "visible_evidence": "A candle closes above the prior swing high.",
-            "interpretation": "Buyers broke the last high, continuing the uptrend."
+            "interpretation": "Buyers broke the last high, continuing the uptrend.",
+            "annotation": { "shape": "level", "x1": 0.4, "y1": 0.3, "x2": 0.7, "y2": null }
         });
         let seq = json!({
             "present": "yes",
             "confidence": "medium",
             "visible_evidence": "Three rising swing lows.",
-            "interpretation": "An uptrend structure."
+            "interpretation": "An uptrend structure.",
+            "points": [
+                { "label": "HL", "x": 0.2, "y": 0.8 },
+                { "label": "HH", "x": 0.35, "y": 0.4 },
+                { "label": "LL", "x": 0.5, "y": 0.9 }
+            ]
         });
         json!({
             "is_chart": true,
@@ -515,7 +573,8 @@ mod tests {
             "higher_highs_higher_lows": seq,
             "lower_highs_lower_lows": {
                 "present": "no", "confidence": "medium",
-                "visible_evidence": "No falling highs.", "interpretation": "No downtrend."
+                "visible_evidence": "No falling highs.", "interpretation": "No downtrend.",
+                "points": [{ "label": "LH", "x": 0.6, "y": 0.2 }]
             },
             "break_of_structure": [finding],
             "change_of_character": [],
@@ -606,11 +665,111 @@ mod tests {
     }
 
     #[test]
+    fn keeps_trustworthy_positions() {
+        let a = parse_and_validate(&sample_reply().to_string()).unwrap();
+        let bos = a.break_of_structure[0].annotation.unwrap();
+        assert_eq!(bos.shape, annotation::Shape::Level);
+        // The LL point does not belong in a rising sequence.
+        let labels: Vec<&str> = a
+            .higher_highs_higher_lows
+            .points
+            .iter()
+            .map(|p| p.label.short())
+            .collect();
+        assert_eq!(labels, ["HL", "HH"]);
+        // A sequence that is not present has nothing to draw.
+        assert!(a.lower_highs_lower_lows.points.is_empty());
+    }
+
+    #[test]
+    fn drops_positions_that_could_mislead() {
+        // Low confidence finding: text kept, marker dropped.
+        let mut low = sample_reply();
+        low["break_of_structure"][0]["confidence"] = json!("low");
+        let a = parse_and_validate(&low.to_string()).unwrap();
+        assert_eq!(a.break_of_structure.len(), 1);
+        assert_eq!(a.break_of_structure[0].annotation, None);
+
+        // Hard-to-read image: no markers or points at all.
+        let mut poor = sample_reply();
+        poor["image_quality"]["readability"] = json!("poor");
+        let a = parse_and_validate(&poor.to_string()).unwrap();
+        assert_eq!(a.break_of_structure[0].annotation, None);
+        assert!(a.higher_highs_higher_lows.points.is_empty());
+
+        // Coordinates in pixels rather than fractions.
+        let mut pixels = sample_reply();
+        pixels["break_of_structure"][0]["annotation"] =
+            json!({ "shape": "point", "x1": 412, "y1": 230, "x2": null, "y2": null });
+        let a = parse_and_validate(&pixels.to_string()).unwrap();
+        assert_eq!(a.break_of_structure[0].annotation, None);
+
+        // Low-confidence sequence: no points.
+        let mut unsure = sample_reply();
+        unsure["higher_highs_higher_lows"]["confidence"] = json!("low");
+        let a = parse_and_validate(&unsure.to_string()).unwrap();
+        assert!(a.higher_highs_higher_lows.points.is_empty());
+    }
+
+    #[test]
+    fn rejects_malformed_positions() {
+        let mut bad_shape = sample_reply();
+        bad_shape["break_of_structure"][0]["annotation"]["shape"] = json!("circle");
+        assert!(matches!(
+            parse_and_validate(&bad_shape.to_string()),
+            Err(ValidationError::Json(_))
+        ));
+        let mut bad_label = sample_reply();
+        bad_label["higher_highs_higher_lows"]["points"][0]["label"] = json!("XX");
+        assert!(matches!(
+            parse_and_validate(&bad_label.to_string()),
+            Err(ValidationError::Json(_))
+        ));
+    }
+
+    #[test]
+    fn analyses_saved_before_positions_still_load() {
+        let mut old = sample_reply();
+        old["break_of_structure"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("annotation");
+        old["higher_highs_higher_lows"]
+            .as_object_mut()
+            .unwrap()
+            .remove("points");
+        let a: ChartAnalysis = serde_json::from_value(old).unwrap();
+        assert_eq!(a.break_of_structure[0].annotation, None);
+        assert!(a.higher_highs_higher_lows.points.is_empty());
+    }
+
+    #[test]
+    fn schema_asks_for_positions() {
+        let schema = json_schema();
+        let finding = &schema["properties"]["break_of_structure"]["items"];
+        assert!(
+            finding["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("annotation"))
+        );
+        let seq = &schema["properties"]["higher_highs_higher_lows"];
+        assert!(
+            seq["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("points"))
+        );
+        assert!(system_prompt().contains("fractions of the WHOLE image"));
+    }
+
+    #[test]
     fn non_charts_have_no_findings() {
         let mut reply = sample_reply();
         reply["is_chart"] = json!(false);
         let a = parse_and_validate(&reply.to_string()).unwrap();
         assert!(a.break_of_structure.is_empty());
+        assert!(a.higher_highs_higher_lows.points.is_empty());
         assert_eq!(a.market_direction.direction, Direction::Unclear);
     }
 

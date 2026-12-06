@@ -262,7 +262,7 @@ impl OpenAiClient {
             "model": self.model,
             "max_completion_tokens": MAX_COMPLETION_TOKENS,
             "messages": [
-                { "role": "system", "content": analysis::SYSTEM_PROMPT },
+                { "role": "system", "content": analysis::system_prompt() },
                 { "role": "user", "content": [
                     { "type": "text", "text": analysis::USER_PROMPT },
                     // "high" detail keeps axis labels and small candles legible.
