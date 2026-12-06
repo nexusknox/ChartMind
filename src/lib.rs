@@ -7,6 +7,7 @@ pub mod db;
 pub mod error;
 pub mod handlers;
 pub mod models;
+pub mod patterns;
 pub mod routes;
 pub mod services;
 
