@@ -159,7 +159,10 @@ impl MarketData {
                 },
             }
         }
-        let mut klines = cached.as_ref().map(|c| c.klines.clone()).unwrap_or_default();
+        let mut klines = cached
+            .as_ref()
+            .map(|c| c.klines.clone())
+            .unwrap_or_default();
         drop(cached);
 
         let mut live = false;
@@ -172,7 +175,10 @@ impl MarketData {
         // A candle whose interval has ended is closed even if the update
         // saying so has not arrived yet.
         let now = now_millis();
-        for k in klines.iter_mut().filter(|k| !k.closed && k.close_time < now) {
+        for k in klines
+            .iter_mut()
+            .filter(|k| !k.closed && k.close_time < now)
+        {
             k.closed = true;
         }
         if klines.len() > HISTORY_CANDLES {
@@ -195,7 +201,11 @@ impl MarketData {
                 source: PriceSource::Live,
             });
         }
-        if let Some((at, price)) = self.prices.lock().expect("price cache poisoned").get(&symbol)
+        if let Some((at, price)) = self
+            .prices
+            .lock()
+            .expect("price cache poisoned")
+            .get(&symbol)
             && at.elapsed() < PRICE_TTL
         {
             return Ok(PriceQuote {
@@ -275,7 +285,11 @@ mod tests {
         let snapshot = MarketSnapshot {
             symbol: Symbol::BtcUsdt,
             interval: Interval::M1,
-            klines: vec![k(0, 1.0, true), k(60_000, 1.0, true), k(120_000, 1.0, false)],
+            klines: vec![
+                k(0, 1.0, true),
+                k(60_000, 1.0, true),
+                k(120_000, 1.0, false),
+            ],
             live: false,
             stale: false,
         };

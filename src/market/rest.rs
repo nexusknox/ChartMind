@@ -339,9 +339,7 @@ pub fn parse_price(body: &[u8], symbol: Symbol) -> Result<f64, MarketError> {
         "price",
     )?;
     if price <= 0.0 {
-        return Err(MarketError::InvalidResponse(
-            "price is not positive".into(),
-        ));
+        return Err(MarketError::InvalidResponse("price is not positive".into()));
     }
     Ok(price)
 }

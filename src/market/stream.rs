@@ -207,7 +207,11 @@ enum Ended {
 
 /// Keeps a connection open until `shutdown` becomes `true`, reconnecting
 /// after failures.
-pub async fn run(ws_url: Url, store: std::sync::Arc<LiveStore>, mut shutdown: watch::Receiver<bool>) {
+pub async fn run(
+    ws_url: Url,
+    store: std::sync::Arc<LiveStore>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let mut backoff = MIN_BACKOFF;
     let mut attempts: u32 = 0;
     loop {
@@ -330,7 +334,10 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
-        assert_eq!(parse_message(r#"{"result":null,"id":1}"#), Event::Subscribed);
+        assert_eq!(
+            parse_message(r#"{"result":null,"id":1}"#),
+            Event::Subscribed
+        );
         assert!(matches!(
             parse_message(r#"{"error":{"code":2,"msg":"Invalid request"},"id":1}"#),
             Event::Error(_)
@@ -340,8 +347,14 @@ mod tests {
             parse_message(&kline_message(0, "105", true).replace("BTCUSDT", "DOGEUSDT")),
             Event::Ignored
         );
-        assert_eq!(parse_message(&kline_message(0, "abc", true)), Event::Ignored);
-        assert_eq!(parse_message(&kline_message(0, "200", true)), Event::Ignored);
+        assert_eq!(
+            parse_message(&kline_message(0, "abc", true)),
+            Event::Ignored
+        );
+        assert_eq!(
+            parse_message(&kline_message(0, "200", true)),
+            Event::Ignored
+        );
         assert_eq!(parse_message("garbage"), Event::Ignored);
     }
 
@@ -364,6 +377,10 @@ mod tests {
         let live = store.get(s, i, Duration::from_secs(5)).unwrap();
         assert_eq!(live.latest, second);
         assert_eq!(live.last_closed, Some(first));
-        assert!(store.get(Symbol::EthUsdt, i, Duration::from_secs(5)).is_none());
+        assert!(
+            store
+                .get(Symbol::EthUsdt, i, Duration::from_secs(5))
+                .is_none()
+        );
     }
 }
