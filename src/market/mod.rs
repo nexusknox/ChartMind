@@ -7,9 +7,11 @@
 //! there are no API keys and no trading functionality.
 //!
 //! - [`rest`] fetches historical candles and the current price over HTTPS.
-
+//! - [`stream`] keeps a WebSocket connection open for live candle updates
+//!   and reconnects when it drops.
 
 pub mod rest;
+pub mod stream;
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::patterns::Candle;
 
 pub use rest::{BinanceRest, MarketError};
+pub use stream::StreamStatus;
 
 /// The trading pairs ChartMind supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
