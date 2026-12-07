@@ -9,9 +9,9 @@ and never places trades.
 
 > **Status:** early development. User accounts, chart uploads, AI chart
 > analysis with annotations drawn on the chart, follow-up conversations
-> about each chart and a rule-based pattern scanner for OHLC candle data are
-> in place; live Binance market data, monitoring and alerts are added in
-> later stages.
+> about each chart, a rule-based pattern scanner for OHLC candle data and
+> live Binance market data are in place; market monitoring and alerts are
+> added in later stages.
 
 ## Quick start
 
@@ -55,6 +55,10 @@ for each step follow below.
    one of the built-in samples, and press *Scan for patterns*. The results
    page draws the candles, shades each detected pattern and lists its swing
    points, lines, breakout and score. This part needs no OpenAI key.
+7. **Follow live markets:** open *Markets* in the menu to see the current
+   BTC/USDT, ETH/USDT and SOL/USDT prices. Open a pair for its candle chart,
+   pick an interval (1m, 5m, 15m, 1h, 4h or 1d), and watch the price and the
+   forming candle update every few seconds. No API key is needed.
 
 Without an OpenAI key the upload button reads *Upload* and charts are stored
 without analysis. Add the key and restart, then use *Analyse chart* on the
@@ -88,6 +92,7 @@ cp .env.example .env
 | `OPENAI_BASE_URL`    | no       | `https://api.openai.com/v1`          | OpenAI API address (`http` only for localhost) |
 | `BINANCE_REST_URL`   | no       | `https://api.binance.com`            | Binance public REST API                    |
 | `BINANCE_WS_URL`     | no       | `wss://stream.binance.com:9443/ws`   | Binance public WebSocket API               |
+| `BINANCE_LIVE_UPDATES` | no     | `true`                               | Keep a WebSocket open for live candles (`false` = REST only) |
 | `MAX_UPLOAD_SIZE_MB` | no       | `10`                                 | Chart upload limit (1–50)                  |
 | `UPLOAD_DIR`         | no       | `uploads`                            | Where uploaded chart images are stored     |
 | `RUST_LOG`           | no       | `info`                               | Log level filter                           |
@@ -280,14 +285,47 @@ Detections describe past price action. They are not forecasts: patterns
 fail often, and the "traditionally bullish/bearish" label is how traders
 conventionally read a shape, not a prediction.
 
+## Live market data
+
+ChartMind reads Binance's **public** market data: no API key, no account and
+no trading endpoints. It supports BTC/USDT, ETH/USDT and SOL/USDT with 1m,
+5m, 15m, 1h, 4h and 1d candles. Anything else in a URL is rejected before a
+request is made.
+
+- **History:** the last 500 candles of a market come from the REST API
+  (`/api/v3/klines`) and are cached for 30 seconds. Requests for the same
+  market at the same time share one fetch. If Binance cannot be reached,
+  cached candles up to 15 minutes old are still shown, marked as cached.
+- **Live updates:** one WebSocket connection subscribes to the candle stream
+  of every supported pair and interval (18 streams). Each update replaces
+  the newest candle, and the 1-minute stream doubles as the live price.
+  Binance drops connections after 24 hours and networks fail, so the
+  connection is re-established with backoff (1 s doubling to 60 s), and a
+  connection silent for 60 seconds is replaced. The market pages say
+  whether live updates are connected.
+- **Closed vs forming candles:** the newest candle is still forming until
+  its interval ends, and its prices change until then. Pages label it, and
+  only closed candles count as final.
+- **Rate limits:** Binance limits request weight per IP. ChartMind reads
+  the `X-MBX-USED-WEIGHT-1M` header and pauses before the limit, and on a
+  `429` or `418` it waits out `Retry-After` without sending anything else,
+  so a rate limit never escalates into a ban.
+- **In the browser:** the page works without JavaScript. `market.js` polls
+  ChartMind (not Binance) every 5 seconds for the price and forming candle,
+  redraws the chart when a candle closes, and pauses in hidden tabs.
+
+The market data code lives in `src/market/` and is separate from the pattern
+engine in `src/patterns/`.
+
 ## Tests
 
 ```sh
 cargo test
 ```
 
-The tests never call the real OpenAI API; a small local server stands in
-for it. The pattern engine is tested with hand-built candle series for each
+The tests never call the real OpenAI or Binance APIs; small local servers
+stand in for them, including a WebSocket server that hangs up to test
+reconnection. The pattern engine is tested with hand-built candle series for each
 pattern, near-misses that must not match, invalid candles, flat data and a
 5,000-candle random walk.
 
@@ -304,12 +342,14 @@ src/
   models/     database records and queries (users, sessions, charts)
   patterns/   deterministic pattern engine: candle validation, swing
               points, pattern rules, scoring, built-in samples
+  market/     Binance market data: REST client, WebSocket stream, cache
   services/   business logic (passwords, uploads, analysis, annotation
               positions, conversations, OpenAI client, candle CSV parsing)
   routes/     URL routing and middleware
   handlers/   request handlers
 templates/    Askama HTML templates
-static/       CSS and JavaScript (annotations.js draws the chart markers)
+static/       CSS and JavaScript (annotations.js draws the chart markers,
+              market.js keeps market pages current)
 tests/        HTTP integration tests (OpenAI is replaced by a local stand-in)
 uploads/      uploaded chart images (created at runtime, not committed)
 ```
