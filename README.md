@@ -9,9 +9,9 @@ and never places trades.
 
 > **Status:** early development. User accounts, chart uploads, AI chart
 > analysis with annotations drawn on the chart, follow-up conversations
-> about each chart, a rule-based pattern scanner for OHLC candle data and
-> live Binance market data are in place; market monitoring and alerts are
-> added in later stages.
+> about each chart, a rule-based pattern scanner for OHLC candle data, live
+> Binance market data and automated pattern monitoring are in place; custom
+> patterns and in-app notifications are added in later stages.
 
 ## Quick start
 
@@ -59,6 +59,12 @@ for each step follow below.
    BTC/USDT, ETH/USDT and SOL/USDT prices. Open a pair for its candle chart,
    pick an interval (1m, 5m, 15m, 1h, 4h or 1d), and watch the price and the
    forming candle update every few seconds. No API key is needed.
+8. **Monitor markets for patterns:** open *Monitors*, pick a trading pair, a
+   timeframe and the patterns to watch for, and press *Start monitoring*.
+   ChartMind checks the market each time a candle closes. Detected patterns
+   appear under *Recent alerts* and on the monitor's page, with when they
+   were detected. Open a monitor to change its patterns, pause or resume it,
+   or delete it.
 
 Without an OpenAI key the upload button reads *Upload* and charts are stored
 without analysis. Add the key and restart, then use *Analyse chart* on the
@@ -317,6 +323,34 @@ request is made.
 The market data code lives in `src/market/` and is separate from the pattern
 engine in `src/patterns/`.
 
+## Market monitoring
+
+A monitor watches one pair and timeframe (one monitor per combination) for
+the patterns you choose. Monitors and their alerts are stored in SQLite.
+
+- **When it runs:** a background task wakes every 15 seconds. A monitor is
+  evaluated when a new candle has closed since its last check, so a 1h
+  monitor is evaluated once an hour, shortly after the candle closes.
+- **What it evaluates:** only **closed** candles (up to the last 500) go into
+  the deterministic pattern engine. The engine runs once per market, however
+  many monitors share it; up to 4 markets are evaluated at the same time.
+- **What alerts:** a chosen pattern that is still developing, or one that
+  confirmed (broke out) within the last 5 candles. Patterns that completed
+  further back are history, so a new monitor does not flood you with alerts.
+- **No repeated alerts:** each detection is stored once, identified by its
+  pattern and first swing point. Seeing it again on the next candle changes
+  nothing, except that a pattern first detected while developing is marked
+  *confirmed* (with the time) when it breaks out. The last evaluated candle
+  is stored too, so restarting ChartMind does not re-alert.
+- **Failures:** if Binance cannot be reached, the monitor page says so and
+  the check is retried on the next pass.
+- **Privacy:** monitors and alerts are only visible to the user who created
+  them.
+
+Alerts describe price action that matched explicit rules. They are not
+trading signals, and ChartMind never places trades. The monitoring code is in
+`src/monitoring.rs`; storage is in `src/models/monitor.rs`.
+
 ## Tests
 
 ```sh
@@ -325,7 +359,8 @@ cargo test
 
 The tests never call the real OpenAI or Binance APIs; small local servers
 stand in for them, including a WebSocket server that hangs up to test
-reconnection. The pattern engine is tested with hand-built candle series for each
+reconnection. Monitoring is tested end to end against a stand-in that serves
+a built-in sample's candles. The pattern engine is tested with hand-built candle series for each
 pattern, near-misses that must not match, invalid candles, flat data and a
 5,000-candle random walk.
 
@@ -339,10 +374,12 @@ src/
   db.rs       SQLite connection pool and migrations
   error.rs    handler error type and HTML error page
   auth.rs     session cookies, signed-in user extractors, CSRF protection
-  models/     database records and queries (users, sessions, charts)
+  models/     database records and queries (users, sessions, charts,
+              monitors and alerts)
   patterns/   deterministic pattern engine: candle validation, swing
               points, pattern rules, scoring, built-in samples
   market/     Binance market data: REST client, WebSocket stream, cache
+  monitoring.rs  background evaluation of market monitors and alerts
   services/   business logic (passwords, uploads, analysis, annotation
               positions, conversations, OpenAI client, candle CSV parsing)
   routes/     URL routing and middleware
