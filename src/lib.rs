@@ -17,6 +17,7 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 
 use crate::config::Config;
+use crate::market::MarketData;
 use crate::services::openai::OpenAiClient;
 
 /// Shared state handed to every request handler.
@@ -29,17 +30,22 @@ pub struct AppState {
     pub db: SqlitePool,
     pub config: Arc<Config>,
     pub openai: OpenAiClient,
+    /// Binance market data (candles, prices and the live stream).
+    pub market: MarketData,
 }
 
 impl AppState {
-    /// Builds the state, including the OpenAI client (which fails only if
-    /// the TLS backend cannot be initialised).
+    /// Builds the state, including the OpenAI and Binance clients (which
+    /// fail only if the TLS backend cannot be initialised). The Binance
+    /// stream is not started here; see [`MarketData::spawn_stream`].
     pub fn new(db: SqlitePool, config: Config) -> Result<Self, reqwest::Error> {
         let openai = OpenAiClient::new(&config)?;
+        let market = MarketData::new(config.binance_rest_url.clone(), config.binance_live_updates)?;
         Ok(AppState {
             db,
             config: Arc::new(config),
             openai,
+            market,
         })
     }
 }

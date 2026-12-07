@@ -53,15 +53,34 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
+    let ws_url = config.binance_ws_url.clone();
+    let live_updates = config.binance_live_updates;
     let state = AppState::new(pool.clone(), config)?;
+
+    // Background tasks stop when this flips to `true`.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let stream_task = if live_updates {
+        Some(state.market.spawn_stream(ws_url, stop_rx.clone()))
+    } else {
+        tracing::info!("BINANCE_LIVE_UPDATES=false; market pages use REST data only");
+        None
+    };
+
     let app = routes::router(state, Path::new(STATIC_DIR));
 
     // Stop accepting new connections when a shutdown signal arrives, then
     // let in-flight requests finish.
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = stop_tx.send(true);
+        })
         .await?;
 
+    if let Some(task) = stream_task {
+        let _ = task.await;
+    }
+    drop(stop_rx);
     pool.close().await;
     tracing::info!("shutdown complete");
     Ok(())
