@@ -1,0 +1,13 @@
+<li class="card alert-item">
+  <div class="alert-head">
+    <h3>{{ alert.pattern }}</h3>
+    <p class="pattern-tags">
+      <span class="pill {% if alert.confirmed %}ok{% else %}warn{% endif %}">{{ alert.status }}</span>
+      <span class="pill muted">Score {{ alert.score }}/100</span>
+      <a class="pill muted" href="{{ alert.market_href }}">{{ alert.market }}</a>
+    </p>
+  </div>
+  <p>Detected {{ alert.detected }}{% if let Some(c) = alert.confirmed_at %} · confirmed {{ c }}{% endif %}</p>
+  <p class="muted small">{{ alert.span }}.{% if let Some(b) = alert.breakout %} {{ b }}.{% endif %}</p>
+  <p class="muted small">{{ alert.summary }}</p>
+</li>

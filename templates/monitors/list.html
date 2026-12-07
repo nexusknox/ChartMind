@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head">
+  <h1>Market monitors</h1>
+  <p class="muted">Choose a market and the patterns to watch for. ChartMind checks each monitor with the rule-based pattern engine whenever a candle closes, and records an alert when a chosen pattern appears.</p>
+</section>
+
+{% if let Some(m) = message %}
+<p class="flash" role="status">{{ m }}</p>
+{% endif %}
+
+<div class="monitor-layout">
+  <section class="card">
+    <h2>New monitor</h2>
+    {% if let Some(error) = error %}
+    <div class="form-errors" role="alert"><p>{{ error }}</p></div>
+    {% endif %}
+    <form method="post" action="/monitors" class="stack-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="symbol">Trading pair</label>
+      <select id="symbol" name="symbol">
+        {% for s in symbols %}
+        <option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>
+        {% endfor %}
+      </select>
+      <label for="interval">Timeframe</label>
+      <select id="interval" name="interval">
+        {% for i in intervals %}
+        <option value="{{ i.value }}"{% if i.selected %} selected{% endif %}>{{ i.label }}</option>
+        {% endfor %}
+      </select>
+      <fieldset class="pattern-picks">
+        <legend>Patterns to watch for</legend>
+        {% for p in patterns %}
+        <label class="check"><input type="checkbox" name="pattern" value="{{ p.slug }}"{% if p.checked %} checked{% endif %}> {{ p.name }}</label>
+        {% endfor %}
+      </fieldset>
+      <button type="submit" class="button">Start monitoring</button>
+      <p class="muted small">One monitor per pair and timeframe. Checks run about every {{ tick_seconds }} seconds and only use closed candles.</p>
+    </form>
+  </section>
+
+  <section>
+    <h2>Your monitors</h2>
+    {% if monitors.is_empty() %}
+    <p class="card muted">You have no monitors yet.</p>
+    {% else %}
+    <ul class="monitor-list">
+      {% for m in monitors %}
+      <li class="card monitor-row">
+        <h3><a href="/monitors/{{ m.id }}">{{ m.market }}</a></h3>
+        <p class="pattern-tags">
+          <span class="pill {% if m.active %}ok{% else %}muted{% endif %}">{% if m.active %}Active{% else %}Paused{% endif %}</span>
+          <span class="pill muted">{{ m.alert_count }} alert{% if m.alert_count != 1 %}s{% endif %}</span>
+        </p>
+        <p class="muted small">{{ m.patterns }}</p>
+        <p class="muted small">{% if let Some(t) = m.last_checked %}Last checked {{ t }}{% else %}Not checked yet{% endif %}</p>
+        {% if let Some(e) = m.last_error %}<p class="small warn-text">{{ e }}</p>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</div>
+
+<section>
+  <h2>Recent alerts</h2>
+  {% if alerts.is_empty() %}
+  <p class="card muted">No patterns detected yet. Alerts appear here when a monitored pattern is found.</p>
+  {% else %}
+  <ul class="alert-list">
+    {% for alert in alerts %}
+    {% include "monitors/alert.html" %}
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<p class="notice">
+  Alerts describe price action that matched explicit rules. They are not trading signals or financial advice, and ChartMind never places trades.
+</p>
+{% endblock %}

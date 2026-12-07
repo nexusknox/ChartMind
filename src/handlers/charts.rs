@@ -15,8 +15,8 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
-use crate::handlers::Nav;
 use crate::handlers::chart_markers::{self, FindingSection};
+use crate::handlers::{Nav, pretty_time};
 use crate::models::chart::{self, Chart, ChartSummary, NewChart};
 use crate::models::conversation::{self, ChatMessage, Role};
 use crate::models::user::User;
@@ -27,14 +27,6 @@ use crate::services::upload::{self, UploadError};
 
 /// Field name of the file input in the upload form.
 const FILE_FIELD: &str = "chart";
-
-/// `2026-01-31T09:15:00Z` → `2026-01-31 09:15 UTC`.
-fn pretty_time(iso: &str) -> String {
-    match iso.split_once('T') {
-        Some((date, time)) => format!("{date} {} UTC", time.get(..5).unwrap_or(time)),
-        None => iso.to_owned(),
-    }
-}
 
 #[derive(Template)]
 #[template(path = "charts/new.html")]

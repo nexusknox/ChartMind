@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head page-head-row">
+  <div>
+    <h1>{{ market }}</h1>
+    <p class="muted">
+      <span class="pill {% if active %}ok{% else %}muted{% endif %}">{% if active %}Active{% else %}Paused{% endif %}</span>
+      Created {{ created }} ·
+      {% if let Some(t) = last_checked %}last checked {{ t }}{% else %}not checked yet{% endif %}
+    </p>
+  </div>
+  <a class="button secondary" href="{{ market_href }}">View market</a>
+</section>
+
+{% if let Some(m) = message %}
+<p class="flash" role="status">{{ m }}</p>
+{% endif %}
+{% if let Some(e) = last_error %}
+<div class="form-errors" role="status"><p>{{ e }}</p></div>
+{% endif %}
+
+<div class="monitor-layout">
+  <section class="card">
+    <h2>Patterns</h2>
+    {% if let Some(error) = error %}
+    <div class="form-errors" role="alert"><p>{{ error }}</p></div>
+    {% endif %}
+    <form method="post" action="/monitors/{{ id }}/patterns" class="stack-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <fieldset class="pattern-picks">
+        <legend>Watch for</legend>
+        {% for p in patterns %}
+        <label class="check"><input type="checkbox" name="pattern" value="{{ p.slug }}"{% if p.checked %} checked{% endif %}> {{ p.name }}</label>
+        {% endfor %}
+      </fieldset>
+      <button type="submit" class="button">Save patterns</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Monitoring</h2>
+    <form method="post" action="/monitors/{{ id }}/toggle" class="stack-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if active %}
+      <input type="hidden" name="active" value="false">
+      <p>This monitor checks the market each time a candle closes.</p>
+      <button type="submit" class="button secondary">Pause monitoring</button>
+      {% else %}
+      <input type="hidden" name="active" value="true">
+      <p>This monitor is paused. Its alerts are kept.</p>
+      <button type="submit" class="button">Resume monitoring</button>
+      {% endif %}
+    </form>
+    <form method="post" action="/monitors/{{ id }}/delete" class="stack-form danger-zone">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="button danger">Delete monitor and its alerts</button>
+    </form>
+  </section>
+</div>
+
+<section>
+  <h2>Detected patterns</h2>
+  {% if alerts.is_empty() %}
+  <p class="card muted">Nothing detected yet. A pattern that is already complete when you create a monitor is history and does not alert; new detections appear here.</p>
+  {% else %}
+  <ul class="alert-list">
+    {% for alert in alerts %}
+    {% include "monitors/alert.html" %}
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<p><a href="/monitors">All monitors</a></p>
+{% endblock %}

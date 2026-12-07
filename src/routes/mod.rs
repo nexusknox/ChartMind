@@ -12,7 +12,7 @@ use tracing::Level;
 
 use crate::AppState;
 use crate::auth::csrf_protect;
-use crate::handlers::{auth, charts, dashboard, health, home, markets, patterns};
+use crate::handlers::{auth, charts, dashboard, health, home, markets, monitors, patterns};
 
 /// Builds the application router. `static_dir` holds the CSS and
 /// JavaScript files served under `/static`.
@@ -51,6 +51,11 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/markets/{symbol}", get(markets::show))
         .route("/markets/{symbol}/latest", get(markets::latest))
         .route("/markets/{symbol}/chart", get(markets::chart_fragment))
+        .route("/monitors", get(monitors::list).post(monitors::create))
+        .route("/monitors/{id}", get(monitors::show))
+        .route("/monitors/{id}/patterns", post(monitors::update_patterns))
+        .route("/monitors/{id}/toggle", post(monitors::toggle))
+        .route("/monitors/{id}/delete", post(monitors::delete))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(home::not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))

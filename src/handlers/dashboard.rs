@@ -43,8 +43,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "Market monitoring",
-        description: "Watch BTC, ETH and SOL markets for chosen patterns.",
-        href: None,
+        description: "Watch BTC, ETH and SOL markets for chosen patterns and see when they were detected.",
+        href: Some("/monitors"),
     },
     Tool {
         name: "Custom patterns",

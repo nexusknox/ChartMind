@@ -10,9 +10,6 @@ use sqlx::SqlitePool;
 use crate::market::{Interval, Symbol};
 use crate::patterns::PatternKind;
 
-/// How many monitors one user may keep.
-pub const MAX_MONITORS_PER_USER: i64 = 20;
-
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Monitor {
     pub id: i64,
@@ -59,41 +56,25 @@ pub fn patterns_column(kinds: &[PatternKind]) -> String {
         .join(",")
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum CreateError {
-    /// The user already monitors this pair and timeframe.
-    Duplicate,
-    /// The user has reached [`MAX_MONITORS_PER_USER`].
-    TooMany,
-}
-
+/// Creates a monitor, or returns `None` if the user already monitors this
+/// pair and timeframe (one monitor per market keeps alerts in one place;
+/// with 3 pairs and 6 timeframes that also caps each user at 18).
 pub async fn create(
     db: &SqlitePool,
     user_id: i64,
     symbol: Symbol,
     interval: Interval,
     kinds: &[PatternKind],
-) -> Result<Result<Monitor, CreateError>, sqlx::Error> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM market_monitors WHERE user_id = ?")
-        .bind(user_id)
-        .fetch_one(db)
-        .await?;
-    if count >= MAX_MONITORS_PER_USER {
-        return Ok(Err(CreateError::TooMany));
-    }
-    let result = sqlx::query_as::<_, Monitor>(
-        "INSERT INTO market_monitors (user_id, symbol, interval, patterns) VALUES (?, ?, ?, ?) \
-         ON CONFLICT (user_id, symbol, interval) DO NOTHING \
-         RETURNING id, user_id, symbol, interval, patterns, active, created_at, \
-         last_checked_at, last_candle_time, last_error",
+) -> Result<Option<Monitor>, sqlx::Error> {
+    sqlx::query_as::<_, Monitor>(
+        "INSERT INTO market_monitors (user_id, symbol, interval, patterns) VALUES (?, ?, ?, ?)          ON CONFLICT (user_id, symbol, interval) DO NOTHING          RETURNING id, user_id, symbol, interval, patterns, active, created_at,          last_checked_at, last_candle_time, last_error",
     )
     .bind(user_id)
     .bind(symbol.slug())
     .bind(interval.as_str())
     .bind(patterns_column(kinds))
     .fetch_optional(db)
-    .await?;
-    Ok(result.ok_or(CreateError::Duplicate))
+    .await
 }
 
 /// A user's monitors with how many alerts each has produced.

@@ -9,6 +9,7 @@ pub mod dashboard;
 pub mod health;
 pub mod home;
 pub mod markets;
+pub mod monitors;
 pub mod patterns;
 
 use crate::auth::CsrfToken;
@@ -41,5 +42,13 @@ impl Nav {
             csrf_token: String::new(),
             account_links: false,
         }
+    }
+}
+
+/// `2026-01-31T09:15:00Z` → `2026-01-31 09:15 UTC`.
+pub fn pretty_time(iso: &str) -> String {
+    match iso.split_once('T') {
+        Some((date, time)) => format!("{date} {} UTC", time.get(..5).unwrap_or(time)),
+        None => iso.to_owned(),
     }
 }

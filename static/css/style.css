@@ -418,3 +418,28 @@ code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-
 .data-table th { color: var(--muted); font-weight: 600; }
 .data-table td.up { color: var(--bull); }
 .data-table td.down { color: var(--bear); }
+
+/* Market monitors. */
+.flash { border-left: 3px solid var(--bull); background: rgba(34, 197, 94, 0.08); padding: 10px 14px; border-radius: 6px; margin: 0 0 16px; }
+.monitor-layout { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(260px, 1.4fr); gap: 16px; margin-bottom: 24px; align-items: start; }
+.stack-form select {
+  background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 9px 11px; font: inherit;
+}
+.stack-form select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pattern-picks { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px 12px; margin: 12px 0 0; display: grid; gap: 4px; }
+.pattern-picks legend { font-weight: 600; font-size: 0.92rem; padding: 0 4px; }
+.stack-form label.check { font-weight: 400; margin-top: 0; display: flex; gap: 8px; align-items: center; }
+.stack-form label.check input { width: auto; }
+.monitor-list, .alert-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.monitor-row h3, .alert-item h3 { margin: 0 0 6px; font-size: 1.05rem; }
+.monitor-row p, .alert-item p { margin: 4px 0; }
+.alert-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }
+a.pill { text-decoration: none; }
+.warn-text { color: var(--warn); }
+.danger-zone { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 8px; }
+.button.danger { background: transparent; color: var(--bear); border-color: var(--bear); }
+
+@media (max-width: 760px) {
+  .monitor-layout { grid-template-columns: 1fr; }
+}
