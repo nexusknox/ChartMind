@@ -41,11 +41,16 @@ struct FakeRest {
     kline_requests: Arc<AtomicUsize>,
     price_requests: Arc<AtomicUsize>,
     queries: Arc<Mutex<Vec<String>>>,
+    /// When set, the forming candle ends this many milliseconds from now.
+    forming_ends_in: Arc<Mutex<Option<i64>>>,
 }
 
 /// Candles ending with one still forming, like Binance returns.
-fn fake_klines(interval_ms: i64, count: i64) -> serde_json::Value {
-    let last_open = now_millis().div_euclid(interval_ms) * interval_ms;
+fn fake_klines(interval_ms: i64, count: i64, forming_ends_in: Option<i64>) -> serde_json::Value {
+    let last_open = match forming_ends_in {
+        Some(ms) => now_millis() + ms - interval_ms,
+        None => now_millis().div_euclid(interval_ms) * interval_ms,
+    };
     let rows: Vec<serde_json::Value> = (0..count)
         .map(|n| {
             let open_time = last_open - (count - 1 - n) * interval_ms;
@@ -87,7 +92,11 @@ async fn fake_klines_handler(
     let limit: i64 = query["limit"].parse().unwrap();
     (
         [("x-mbx-used-weight-1m", "12")],
-        axum::Json(fake_klines(interval.millis(), limit.min(60))),
+        axum::Json(fake_klines(
+            interval.millis(),
+            limit.min(60),
+            *fake.forming_ends_in.lock().unwrap(),
+        )),
     )
         .into_response()
 }
@@ -110,6 +119,7 @@ async fn start_fake_rest() -> (Url, FakeRest) {
         kline_requests: Arc::default(),
         price_requests: Arc::default(),
         queries: Arc::default(),
+        forming_ends_in: Arc::default(),
     };
     let app = Router::new()
         .route("/api/v3/klines", get(fake_klines_handler))
@@ -220,6 +230,24 @@ async fn candles_are_fetched_once_and_cached() {
     assert!(queries.contains("\"symbol\": \"ETHUSDT\""), "{queries}");
     assert!(queries.contains("\"interval\": \"5m\""), "{queries}");
     assert!(queries.contains("\"limit\": \"500\""), "{queries}");
+}
+
+#[tokio::test]
+async fn history_is_refetched_once_the_forming_candle_ends() {
+    let (url, fake) = start_fake_rest().await;
+    *fake.forming_ends_in.lock().unwrap() = Some(300);
+    let market = MarketData::new(url, false).unwrap();
+
+    let first = market.candles(Symbol::BtcUsdt, Interval::M1).await.unwrap();
+    let forming = *first.forming().unwrap();
+    // Within the cache lifetime, but after the forming candle has ended
+    // (plus the settle margin): its values are not final, so refetch.
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    *fake.forming_ends_in.lock().unwrap() = None;
+    let second = market.candles(Symbol::BtcUsdt, Interval::M1).await.unwrap();
+    assert_eq!(fake.kline_requests.load(Ordering::SeqCst), 2);
+    assert!(second.closed().last().unwrap().open_time > forming.open_time - 60_000);
+    assert!(second.closed().iter().all(|k| k.closed));
 }
 
 #[tokio::test]

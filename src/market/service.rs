@@ -35,6 +35,9 @@ pub const LIVE_MAX_AGE: Duration = Duration::from_secs(30);
 /// Serve cached history this old when Binance is unreachable.
 pub const STALE_LIMIT: Duration = Duration::from_secs(15 * 60);
 pub const PRICE_TTL: Duration = Duration::from_secs(5);
+/// A candle counts as closed this long after its interval ends. Binance
+/// finalises it at the boundary; the margin covers clock differences.
+pub const SETTLE_MILLIS: i64 = 1500;
 
 struct CachedSeries {
     klines: Vec<Kline>,
@@ -135,9 +138,17 @@ impl MarketData {
         // requests for the same market wait for one fetch instead of each
         // sending their own.
         let mut cached = slot.lock().await;
-        let fresh = cached
-            .as_ref()
-            .is_some_and(|c| c.fetched.elapsed() < HISTORY_TTL);
+        // History is also refreshed as soon as a candle that was still
+        // forming when it was fetched has ended, so closed candles always
+        // carry Binance's final values rather than a mid-candle snapshot.
+        let now = now_millis();
+        let fresh = cached.as_ref().is_some_and(|c| {
+            c.fetched.elapsed() < HISTORY_TTL
+                && !c
+                    .klines
+                    .iter()
+                    .any(|k| !k.closed && k.close_time + SETTLE_MILLIS < now)
+        });
         let mut stale = false;
         if !fresh {
             match self.rest.klines(symbol, interval, HISTORY_CANDLES).await {
@@ -173,11 +184,11 @@ impl MarketData {
             live |= merge(&mut klines, update.latest, interval);
         }
         // A candle whose interval has ended is closed even if the update
-        // saying so has not arrived yet.
-        let now = now_millis();
+        // saying so has not arrived yet. (In a snapshot that is not stale,
+        // its values came from a fetch or update made after it ended.)
         for k in klines
             .iter_mut()
-            .filter(|k| !k.closed && k.close_time < now)
+            .filter(|k| !k.closed && k.close_time + SETTLE_MILLIS < now)
         {
             k.closed = true;
         }
@@ -237,8 +248,6 @@ pub fn merge(klines: &mut Vec<Kline>, update: Kline, interval: Interval) -> bool
         *last = update;
         true
     } else if update.open_time == last.open_time + interval.millis() {
-        // The previous candle has ended, so its values are final.
-        last.closed = true;
         klines.push(update);
         true
     } else {
@@ -272,7 +281,6 @@ mod tests {
 
         assert!(merge(&mut series, k(120_000, 103.0, false), Interval::M1));
         assert_eq!(series.len(), 3);
-        assert!(series[1].closed, "the previous candle is now final");
 
         // A gap or an old candle is ignored.
         assert!(!merge(&mut series, k(300_000, 104.0, false), Interval::M1));
