@@ -263,7 +263,10 @@ pub async fn record_alert(
     monitor: &Monitor,
     alert: &NewAlert,
 ) -> Result<Recorded, sqlx::Error> {
-    let mut tx = db.begin().await?;
+    // IMMEDIATE takes the write lock up front. A deferred transaction that
+    // reads and then writes can fail with "database is locked" when another
+    // monitor's alert is being written at the same time.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let existing: Vec<(i64, String, i64, i64, i64)> = sqlx::query_as(
         "SELECT id, status, occurrence_time, start_time, end_time FROM market_alerts \
          WHERE monitor_id = ? AND pattern = ? AND start_time <= ? AND end_time >= ? \
