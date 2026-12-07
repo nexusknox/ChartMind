@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head page-head-row">
+  <div>
+    <h1>{{ symbol }} <span class="muted">· {{ interval_label }} candles</span></h1>
+    <p class="market-price" id="live-price">{% if let Some(p) = price %}{{ p }}{% else %}—{% endif %} <span class="muted small">USDT</span>{% if price_live %} <span class="pill ok" title="From the live WebSocket stream">live</span>{% endif %}</p>
+    <p class="muted small" id="stream-status">{{ stream }}</p>
+  </div>
+  <a class="button secondary" href="/markets">All markets</a>
+</section>
+
+<nav class="interval-tabs" aria-label="Candle interval">
+  {% for tab in tabs %}
+  <a href="/markets/{{ slug }}?interval={{ tab.code }}"{% if tab.current %} aria-current="page"{% endif %}>{{ tab.code }}</a>
+  {% endfor %}
+</nav>
+
+{% if let Some(message) = error %}
+<div class="form-errors" role="alert"><p>{{ message }}</p></div>
+{% endif %}
+
+{% if let Some(view) = view %}
+<section class="card forming-candle" aria-live="polite">
+  <h2>Current candle</h2>
+  {% if let Some(c) = view.forming %}
+  <p>
+    Open <strong id="forming-open">{{ c.open }}</strong> ·
+    High <strong id="forming-high">{{ c.high }}</strong> ·
+    Low <strong id="forming-low">{{ c.low }}</strong> ·
+    Last <strong id="forming-close">{{ c.close }}</strong>
+  </p>
+  <p class="muted small">Still forming; it closes at <span id="forming-closes">{{ view.forming_closes_at }}</span> UTC. Only closed candles are final.</p>
+  {% else %}
+  <p class="muted">No candle is forming right now.</p>
+  {% endif %}
+</section>
+
+<div id="market-chart"
+     data-latest-url="/markets/{{ slug }}/latest?interval={{ interval }}"
+     data-chart-url="/markets/{{ slug }}/chart?interval={{ interval }}"
+     data-last-closed="{{ view.last_closed_open_time }}">
+{% include "markets/chart_body.html" %}
+</div>
+<script src="/static/js/market.js" defer></script>
+{% endif %}
+
+<p class="notice">
+  Market data comes from Binance's public API and may be delayed. ChartMind never places trades.
+</p>
+{% endblock %}

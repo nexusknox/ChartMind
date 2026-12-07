@@ -399,3 +399,22 @@ code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; font-
   .rule-list { grid-template-columns: 1fr; }
   .rule-list dd { margin-bottom: 6px; }
 }
+
+/* Markets. */
+.market-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.market-card h2 { margin: 0 0 6px; font-size: 1.15rem; }
+.market-price { font-size: 1.6rem; font-weight: 700; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.interval-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+.interval-tabs a {
+  padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px;
+  color: var(--text); text-decoration: none; font-size: 0.9rem;
+}
+.interval-tabs a:hover { border-color: var(--accent); }
+.interval-tabs a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.forming-candle p { margin: 4px 0; font-variant-numeric: tabular-nums; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.data-table th, .data-table td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.data-table th:first-child, .data-table td:first-child { text-align: left; }
+.data-table th { color: var(--muted); font-weight: 600; }
+.data-table td.up { color: var(--bull); }
+.data-table td.down { color: var(--bear); }

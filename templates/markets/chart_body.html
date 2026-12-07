@@ -1,0 +1,26 @@
+{% import "patterns/chart.html" as charts %}
+<figure class="card chart-card">
+  {% if let Some(chart) = view.chart %}
+  {% call charts::candle_chart(chart) %}{% endcall %}
+  {% endif %}
+  <figcaption class="muted small">{{ view.chart_note }}{% if view.stale %} Binance could not be reached, so this is cached data from the last few minutes.{% endif %}</figcaption>
+</figure>
+
+<section class="card">
+  <h2>Recent closed candles</h2>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr><th scope="col">Opened (UTC)</th><th scope="col">Open</th><th scope="col">High</th><th scope="col">Low</th><th scope="col">Close</th><th scope="col">Volume</th></tr>
+      </thead>
+      <tbody>
+        {% for c in view.recent %}
+        <tr>
+          <td>{{ c.time }}</td><td>{{ c.open }}</td><td>{{ c.high }}</td><td>{{ c.low }}</td>
+          <td class="{% if c.rising %}up{% else %}down{% endif %}">{{ c.close }}</td><td>{{ c.volume }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>

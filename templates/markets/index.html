@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head">
+  <h1>Markets</h1>
+  <p class="muted">Live prices and candles from Binance's public market data. {{ stream }}</p>
+</section>
+
+{% if let Some(message) = error %}
+<div class="form-errors" role="alert"><p>{{ message }}</p></div>
+{% endif %}
+
+<section class="market-grid" aria-label="Trading pairs">
+  {% for row in prices %}
+  <article class="card market-card">
+    <h2><a href="/markets/{{ row.slug }}">{{ row.symbol }}</a></h2>
+    {% if let Some(price) = row.price %}
+    <p class="market-price">{{ price }} <span class="muted small">USDT</span></p>
+    {% else %}
+    <p class="muted">Price unavailable</p>
+    {% endif %}
+    <p><a class="button secondary" href="/markets/{{ row.slug }}">View chart</a></p>
+  </article>
+  {% endfor %}
+</section>
+
+<p class="notice">
+  Prices are for information only. ChartMind reads public market data and never places trades.
+</p>
+{% endblock %}

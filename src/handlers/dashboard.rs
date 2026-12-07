@@ -37,6 +37,11 @@ const TOOLS: &[Tool] = &[
         href: Some("/patterns"),
     },
     Tool {
+        name: "Live markets",
+        description: "Current prices and candles for BTC, ETH and SOL from Binance, updated live.",
+        href: Some("/markets"),
+    },
+    Tool {
         name: "Market monitoring",
         description: "Watch BTC, ETH and SOL markets for chosen patterns.",
         href: None,
