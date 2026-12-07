@@ -169,6 +169,18 @@ impl Kline {
     }
 }
 
+/// Formats a price with sensible precision for its size.
+pub fn format_price(price: f64) -> String {
+    let abs = price.abs();
+    if abs >= 1.0 {
+        format!("{price:.2}")
+    } else if abs >= 0.01 {
+        format!("{price:.4}")
+    } else {
+        format!("{price:.8}")
+    }
+}
+
 /// Current Unix time in milliseconds.
 pub fn now_millis() -> i64 {
     SystemTime::now()

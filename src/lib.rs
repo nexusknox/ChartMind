@@ -8,6 +8,7 @@ pub mod error;
 pub mod handlers;
 pub mod market;
 pub mod models;
+pub mod monitoring;
 pub mod patterns;
 pub mod routes;
 pub mod services;

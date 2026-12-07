@@ -26,17 +26,8 @@ const FILE_FIELD: &str = "candles";
 /// other fields and multipart framing.
 pub const BODY_LIMIT: usize = MAX_CSV_BYTES + 64 * 1024;
 
-/// Formats a price with sensible precision for its size.
-pub fn fmt_price(price: f64) -> String {
-    let abs = price.abs();
-    if abs >= 1.0 {
-        format!("{price:.2}")
-    } else if abs >= 0.01 {
-        format!("{price:.4}")
-    } else {
-        format!("{price:.8}")
-    }
-}
+/// Prices are formatted the same way everywhere.
+pub use crate::market::format_price as fmt_price;
 
 struct SampleOption {
     slug: &'static str,

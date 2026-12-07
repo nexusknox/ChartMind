@@ -66,6 +66,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
+    let monitor_task = tokio::spawn(chartmind::monitoring::run(
+        state.db.clone(),
+        state.market.clone(),
+        stop_rx.clone(),
+    ));
+
     let app = routes::router(state, Path::new(STATIC_DIR));
 
     // Stop accepting new connections when a shutdown signal arrives, then
@@ -77,6 +83,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
 
+    let _ = monitor_task.await;
     if let Some(task) = stream_task {
         let _ = task.await;
     }

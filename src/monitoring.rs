@@ -1,0 +1,386 @@
+//! Alert and monitoring service: evaluates active market monitors with the
+//! deterministic pattern engine and records alerts.
+//!
+//! A background task ([`run`]) wakes every [`TICK`]. For each market (pair
+//! and timeframe) that has at least one active monitor waiting for a newly
+//! closed candle, it loads recent candles from the market data service,
+//! runs the pattern engine **once** on the closed candles only, and gives
+//! every waiting monitor the detections it asked for. Markets are evaluated
+//! concurrently, at most [`MAX_CONCURRENT_MARKETS`] at a time.
+//!
+//! Repeated alerts are avoided in two ways:
+//!
+//! - each monitor remembers the newest candle it has evaluated
+//!   (`last_candle_time`), so a candle is evaluated once, even across
+//!   restarts;
+//! - each detection is stored per occurrence (see
+//!   [`monitor::record_alert`]); seeing the same pattern again changes
+//!   nothing, except that a developing pattern is marked confirmed when it
+//!   breaks out.
+//!
+//! Only current detections become alerts: developing patterns (which the
+//! engine drops once they fail or go stale), and confirmed patterns whose
+//! breakout candle is among the last [`RECENT_BREAKOUT_CANDLES`] candles.
+//! A new monitor therefore does not raise alerts for history.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use sqlx::SqlitePool;
+use tokio::sync::watch;
+
+use crate::market::service::SETTLE_MILLIS;
+use crate::market::{Interval, Kline, MarketData, Symbol, format_price, format_time, now_millis};
+use crate::models::monitor::{self, Monitor, NewAlert, Recorded};
+use crate::patterns::{self, Analysis, Candle, PatternKind, Status};
+
+/// How often the evaluator wakes up. Candles close at most once a minute,
+/// so this bounds how late an alert can be.
+pub const TICK: Duration = Duration::from_secs(15);
+pub const MAX_CONCURRENT_MARKETS: usize = 4;
+/// A confirmed pattern alerts only if it broke out this recently.
+pub const RECENT_BREAKOUT_CANDLES: usize = 5;
+
+/// Open time of the newest candle that has closed (and settled) at `now`.
+pub fn latest_closed_open_time(now: i64, interval: Interval) -> i64 {
+    let ms = interval.millis();
+    ((now - SETTLE_MILLIS).div_euclid(ms) - 1) * ms
+}
+
+/// Whether a monitor has a closed candle it has not evaluated yet.
+pub fn is_due(monitor: &Monitor, interval: Interval, now: i64) -> bool {
+    monitor
+        .last_candle_time
+        .is_none_or(|t| t < latest_closed_open_time(now, interval))
+}
+
+fn summary(p: &patterns::DetectedPattern, klines: &[Kline]) -> String {
+    let at = |index: usize| format_time(klines[index].open_time);
+    let mut parts: Vec<String> = p
+        .points
+        .iter()
+        .map(|k| format!("{} {} ({})", k.label, format_price(k.price), at(k.index)))
+        .collect();
+    if let Some(b) = p.breakout {
+        parts.push(format!(
+            "{} {} ({})",
+            b.label,
+            format_price(b.price),
+            at(b.index)
+        ));
+    }
+    format!(
+        "Score {}/100 ({}). {}.",
+        p.score,
+        p.quality(),
+        parts.join("; ")
+    )
+}
+
+/// The alerts a monitor watching `selected` should receive for an
+/// analysis of `klines` (closed candles, oldest first, the same series the
+/// engine analysed).
+pub fn alerts_from(
+    klines: &[Kline],
+    analysis: &Analysis,
+    selected: &[PatternKind],
+) -> Vec<NewAlert> {
+    let last = klines.len().saturating_sub(1);
+    analysis
+        .patterns
+        .iter()
+        .filter(|p| selected.contains(&p.kind))
+        .filter(|p| match p.status {
+            Status::Developing => true,
+            Status::Confirmed => p
+                .breakout
+                .is_some_and(|b| last - b.index < RECENT_BREAKOUT_CANDLES),
+        })
+        .map(|p| {
+            let first_point = p
+                .points
+                .iter()
+                .map(|k| k.index)
+                .min()
+                .unwrap_or(p.start_index);
+            NewAlert {
+                pattern: p.kind,
+                confirmed: p.status == Status::Confirmed,
+                score: p.score,
+                occurrence_time: klines[first_point].open_time,
+                start_time: klines[p.start_index].open_time,
+                end_time: klines[p.end_index].open_time,
+                breakout_time: p.breakout.map(|b| klines[b.index].open_time),
+                breakout_price: p.breakout.map(|b| b.price),
+                summary: summary(p, klines),
+            }
+        })
+        .collect()
+}
+
+/// What one evaluation pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PassReport {
+    pub markets_evaluated: usize,
+    pub monitors_evaluated: usize,
+    pub alerts_created: usize,
+    pub alerts_confirmed: usize,
+    pub failures: usize,
+}
+
+impl PassReport {
+    fn add(&mut self, other: PassReport) {
+        self.markets_evaluated += other.markets_evaluated;
+        self.monitors_evaluated += other.monitors_evaluated;
+        self.alerts_created += other.alerts_created;
+        self.alerts_confirmed += other.alerts_confirmed;
+        self.failures += other.failures;
+    }
+}
+
+/// Evaluates every active monitor that is due, once.
+pub async fn run_once(db: &SqlitePool, market: &MarketData) -> Result<PassReport, sqlx::Error> {
+    let now = now_millis();
+    let mut groups: BTreeMap<(Symbol, Interval), Vec<Monitor>> = BTreeMap::new();
+    for m in monitor::list_active(db).await? {
+        let Some((symbol, interval)) = m.market() else {
+            tracing::warn!(monitor_id = m.id, "monitor has an unsupported market");
+            continue;
+        };
+        if is_due(&m, interval, now) {
+            groups.entry((symbol, interval)).or_default().push(m);
+        }
+    }
+
+    let mut report = PassReport::default();
+    let mut results = futures_util::stream::iter(groups)
+        .map(|((symbol, interval), monitors)| {
+            evaluate_market(db, market, symbol, interval, monitors)
+        })
+        .buffer_unordered(MAX_CONCURRENT_MARKETS);
+    while let Some(result) = results.next().await {
+        report.add(result?);
+    }
+    Ok(report)
+}
+
+/// Shown on the monitor page when market data could not be used.
+const DATA_UNAVAILABLE: &str =
+    "Market data was unavailable at the last check; it will be retried automatically.";
+
+async fn evaluate_market(
+    db: &SqlitePool,
+    market: &MarketData,
+    symbol: Symbol,
+    interval: Interval,
+    monitors: Vec<Monitor>,
+) -> Result<PassReport, sqlx::Error> {
+    let mut report = PassReport::default();
+    let snapshot = match market.candles(symbol, interval).await {
+        Ok(s) if !s.stale => s,
+        Ok(_) | Err(_) => {
+            tracing::warn!(%symbol, %interval, "market data unavailable for monitors");
+            for m in &monitors {
+                monitor::record_check(db, m.id, None, Some(DATA_UNAVAILABLE)).await?;
+            }
+            report.failures += 1;
+            return Ok(report);
+        }
+    };
+    let klines = snapshot.closed().to_vec();
+    let Some(newest) = klines.last().map(|k| k.open_time) else {
+        return Ok(report);
+    };
+    let waiting: Vec<Monitor> = monitors
+        .into_iter()
+        .filter(|m| m.last_candle_time.is_none_or(|t| t < newest))
+        .collect();
+    if waiting.is_empty() {
+        return Ok(report);
+    }
+
+    // The engine is pure CPU work; keep it off the async worker threads.
+    let candles: Option<Vec<Candle>> = klines.iter().map(Kline::to_candle).collect();
+    let analysis = match candles {
+        Some(candles) => tokio::task::spawn_blocking(move || patterns::detect(&candles))
+            .await
+            .ok()
+            .and_then(Result::ok),
+        None => None,
+    };
+    let Some(analysis) = analysis else {
+        tracing::warn!(%symbol, %interval, candles = klines.len(), "pattern detection failed");
+        for m in &waiting {
+            monitor::record_check(db, m.id, Some(newest), Some(DATA_UNAVAILABLE)).await?;
+        }
+        report.failures += 1;
+        return Ok(report);
+    };
+
+    report.markets_evaluated += 1;
+    for m in &waiting {
+        for alert in alerts_from(&klines, &analysis, &m.pattern_kinds()) {
+            match monitor::record_alert(db, m, &alert).await? {
+                Recorded::Created => {
+                    report.alerts_created += 1;
+                    tracing::info!(
+                        monitor_id = m.id,
+                        user_id = m.user_id,
+                        pattern = alert.pattern.slug(),
+                        %symbol,
+                        %interval,
+                        confirmed = alert.confirmed,
+                        "pattern alert created"
+                    );
+                }
+                Recorded::Confirmed => {
+                    report.alerts_confirmed += 1;
+                    tracing::info!(
+                        monitor_id = m.id,
+                        pattern = alert.pattern.slug(),
+                        "pattern alert confirmed"
+                    );
+                }
+                Recorded::Duplicate => {}
+            }
+        }
+        monitor::record_check(db, m.id, Some(newest), None).await?;
+        report.monitors_evaluated += 1;
+    }
+    Ok(report)
+}
+
+/// Runs [`run_once`] every [`TICK`] until `shutdown` becomes `true`. A pass
+/// in progress is abandoned at shutdown; its work is safely redone after a
+/// restart because progress is only recorded per completed monitor.
+pub async fn run(db: SqlitePool, market: MarketData, mut shutdown: watch::Receiver<bool>) {
+    tracing::info!("market monitoring started");
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        tokio::select! {
+            result = run_once(&db, &market) => match result {
+                Ok(report) if report != PassReport::default() => {
+                    tracing::info!(?report, "monitoring pass finished");
+                }
+                Ok(_) => {}
+                Err(err) => tracing::error!(%err, "monitoring pass failed"),
+            },
+            _ = shutdown.changed() => break,
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(TICK) => {}
+            _ = shutdown.changed() => break,
+        }
+    }
+    tracing::info!("market monitoring stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::patterns::samples;
+
+    fn klines_for(candles: &[Candle], interval: Interval) -> Vec<Kline> {
+        candles
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Kline {
+                open_time: i as i64 * interval.millis(),
+                close_time: (i as i64 + 1) * interval.millis() - 1,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close,
+                volume: 1.0,
+                closed: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn latest_closed_candle_waits_for_the_settle_margin() {
+        let hour = Interval::H1.millis();
+        // 10:00:00.5 — the 09:00 candle has only just ended.
+        let now = 10 * hour + 500;
+        assert_eq!(latest_closed_open_time(now, Interval::H1), 8 * hour);
+        // 10:00:05 — it has settled.
+        assert_eq!(
+            latest_closed_open_time(10 * hour + 5000, Interval::H1),
+            9 * hour
+        );
+    }
+
+    #[test]
+    fn alerts_only_for_selected_and_current_patterns() {
+        // Every sample ends with its pattern confirmed near the end, or
+        // still developing.
+        for sample in samples::SAMPLES {
+            let candles = sample.candles();
+            let klines = klines_for(&candles, Interval::H1);
+            let analysis = patterns::detect(&candles).unwrap();
+            let kind = PatternKind::from_slug(sample.slug).unwrap();
+            let alerts = alerts_from(&klines, &analysis, &[kind]);
+            assert!(!alerts.is_empty(), "{}: its pattern alerts", sample.slug);
+            assert!(
+                alerts.iter().all(|a| a.pattern == kind),
+                "{}: only the selected pattern",
+                sample.slug
+            );
+            for a in &alerts {
+                assert!(a.start_time <= a.end_time);
+                assert!(a.occurrence_time >= a.start_time);
+                assert_eq!(a.confirmed, a.breakout_time.is_some());
+                assert!(a.summary.starts_with("Score "), "{}", a.summary);
+            }
+            let other: Vec<PatternKind> = PatternKind::ALL
+                .into_iter()
+                .filter(|k| *k != kind)
+                .collect();
+            let unrelated = alerts_from(&klines, &analysis, &other);
+            assert!(unrelated.iter().all(|a| a.pattern != kind));
+        }
+    }
+
+    #[test]
+    fn old_breakouts_do_not_alert() {
+        let sample = samples::find("double-top").unwrap();
+        let mut candles = sample.candles();
+        let analysis = patterns::detect(&candles).unwrap();
+        let confirmed = analysis
+            .patterns
+            .iter()
+            .find(|p| p.kind == PatternKind::DoubleTop && p.status == Status::Confirmed)
+            .expect("the sample confirms");
+        let breakout = confirmed.breakout.unwrap().index;
+        let klines = klines_for(&candles, Interval::H1);
+        assert!(
+            !alerts_from(&klines, &analysis, &[PatternKind::DoubleTop]).is_empty(),
+            "recent breakout alerts"
+        );
+
+        // Extend the series with quiet candles so the breakout is old.
+        let last = *candles.last().unwrap();
+        while candles.len() - 1 - breakout < RECENT_BREAKOUT_CANDLES + 3 {
+            candles.push(
+                Candle::new(
+                    last.close,
+                    last.close * 1.001,
+                    last.close * 0.999,
+                    last.close,
+                )
+                .unwrap(),
+            );
+        }
+        let analysis = patterns::detect(&candles).unwrap();
+        let klines = klines_for(&candles, Interval::H1);
+        assert!(
+            alerts_from(&klines, &analysis, &[PatternKind::DoubleTop])
+                .iter()
+                .all(|a| !a.confirmed || a.breakout_time != Some(klines[breakout].open_time)),
+            "an old breakout is history, not an alert"
+        );
+    }
+}
