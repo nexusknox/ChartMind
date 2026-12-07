@@ -63,8 +63,15 @@ pub struct Config {
     /// Base URL of the OpenAI API, e.g. `https://api.openai.com/v1`. Plain
     /// `http` is only accepted for a local server, such as a test double.
     pub openai_base_url: Url,
+    /// Binance public market data REST API. Plain `http` is only accepted
+    /// for a local server, such as a test double.
     pub binance_rest_url: Url,
+    /// Binance public WebSocket API (raw stream endpoint, ending in `/ws`).
+    /// Plain `ws` is only accepted for a local server.
     pub binance_ws_url: Url,
+    /// Whether to keep a WebSocket connection to Binance for live candle
+    /// updates. When off, market pages use REST data only.
+    pub binance_live_updates: bool,
     pub max_upload_size_mb: u64,
     /// Directory where uploaded chart images are stored. It is never served
     /// directly; images are sent by a handler that checks ownership.
@@ -138,39 +145,38 @@ impl Config {
             ));
         }
 
-        let binance_rest_url = parse_url(
+        let binance_rest_url = parse_secure_url(
             &mut problems,
             "BINANCE_REST_URL",
             get("BINANCE_REST_URL"),
             "https://api.binance.com",
-            &["https"],
+            ("https", "http"),
         );
-        let binance_ws_url = parse_url(
+        let binance_ws_url = parse_secure_url(
             &mut problems,
             "BINANCE_WS_URL",
             get("BINANCE_WS_URL"),
             "wss://stream.binance.com:9443/ws",
-            &["wss"],
+            ("wss", "ws"),
         );
+        let binance_live_updates = match get("BINANCE_LIVE_UPDATES").as_deref() {
+            None | Some("true") => true,
+            Some("false") => false,
+            Some(other) => {
+                problems.push(format!(
+                    "BINANCE_LIVE_UPDATES must be \"true\" or \"false\", got {other:?}"
+                ));
+                true
+            }
+        };
 
-        let openai_base_url = parse_url(
+        let openai_base_url = parse_secure_url(
             &mut problems,
             "OPENAI_BASE_URL",
             get("OPENAI_BASE_URL"),
             "https://api.openai.com/v1",
-            &["https", "http"],
-        )
-        .and_then(|url| {
-            let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-            if url.scheme() == "http" && !local {
-                problems.push(format!(
-                    "OPENAI_BASE_URL must use https (http is only allowed for localhost), got \"{url}\""
-                ));
-                None
-            } else {
-                Some(url)
-            }
-        });
+            ("https", "http"),
+        );
 
         let max_upload_size_mb = match get("MAX_UPLOAD_SIZE_MB") {
             None => 10,
@@ -212,6 +218,7 @@ impl Config {
                 openai_base_url: openai_url,
                 binance_rest_url: rest,
                 binance_ws_url: ws,
+                binance_live_updates,
                 max_upload_size_mb,
                 upload_dir: PathBuf::from(get("UPLOAD_DIR").unwrap_or_else(|| "uploads".into())),
             }),
@@ -254,6 +261,26 @@ fn parse_url(
             None
         }
     }
+}
+
+/// Parses a URL that must use the secure scheme, except that the plain
+/// scheme is allowed for a server on this machine (a local test double).
+fn parse_secure_url(
+    problems: &mut Vec<String>,
+    key: &str,
+    value: Option<String>,
+    default: &str,
+    (secure, plain): (&str, &str),
+) -> Option<Url> {
+    let url = parse_url(problems, key, value, default, &[secure, plain])?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if url.scheme() == plain && !local {
+        problems.push(format!(
+            "{key} must use {secure} ({plain} is only allowed for localhost), got \"{url}\""
+        ));
+        return None;
+    }
+    Some(url)
 }
 
 #[cfg(test)]
@@ -303,6 +330,20 @@ mod tests {
     }
 
     #[test]
+    fn binance_urls_allow_plain_schemes_only_for_localhost() {
+        let cfg = config_from(&with(&[
+            ("BINANCE_REST_URL", "http://127.0.0.1:9000"),
+            ("BINANCE_WS_URL", "ws://localhost:9001/ws"),
+            ("BINANCE_LIVE_UPDATES", "false"),
+        ]))
+        .unwrap();
+        assert_eq!(cfg.binance_rest_url.port(), Some(9000));
+        assert_eq!(cfg.binance_ws_url.scheme(), "ws");
+        assert!(!cfg.binance_live_updates);
+        assert!(config_from(MINIMAL).unwrap().binance_live_updates);
+    }
+
+    #[test]
     fn example_file_values_are_valid() {
         let cfg = config_from(&with(&[
             ("APP_ENV", "production"),
@@ -349,6 +390,8 @@ mod tests {
             ("BINANCE_REST_URL", "not a url"),
             ("BINANCE_REST_URL", "http://api.binance.com"),
             ("BINANCE_WS_URL", "https://stream.binance.com"),
+            ("BINANCE_WS_URL", "ws://stream.binance.com:9443/ws"),
+            ("BINANCE_LIVE_UPDATES", "yes"),
             ("MAX_UPLOAD_SIZE_MB", "0"),
             ("MAX_UPLOAD_SIZE_MB", "51"),
             ("MAX_UPLOAD_SIZE_MB", "ten"),
