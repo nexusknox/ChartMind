@@ -68,6 +68,25 @@ impl PatternKind {
         }
     }
 
+    /// Stable identifier used in URLs, forms and the database.
+    pub fn slug(self) -> &'static str {
+        match self {
+            PatternKind::DoubleTop => "double-top",
+            PatternKind::DoubleBottom => "double-bottom",
+            PatternKind::HeadAndShoulders => "head-and-shoulders",
+            PatternKind::InverseHeadAndShoulders => "inverse-head-and-shoulders",
+            PatternKind::AscendingTriangle => "ascending-triangle",
+            PatternKind::DescendingTriangle => "descending-triangle",
+            PatternKind::SymmetricalTriangle => "symmetrical-triangle",
+            PatternKind::BullishFlag => "bullish-flag",
+            PatternKind::BearishFlag => "bearish-flag",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<PatternKind> {
+        PatternKind::ALL.into_iter().find(|k| k.slug() == slug)
+    }
+
     /// The rule the engine applies, in one sentence.
     pub fn rule(self) -> &'static str {
         match self {
@@ -502,6 +521,15 @@ mod tests {
 
     fn criterion(weight: u32, value: f64) -> Criterion {
         Criterion::new("test", weight, value, String::new())
+    }
+
+    #[test]
+    fn pattern_slugs_round_trip_and_match_the_samples() {
+        for kind in PatternKind::ALL {
+            assert_eq!(PatternKind::from_slug(kind.slug()), Some(kind));
+            assert!(samples::find(kind.slug()).is_some(), "{}", kind.slug());
+        }
+        assert_eq!(PatternKind::from_slug("Double Top"), None);
     }
 
     #[test]
