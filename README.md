@@ -260,18 +260,18 @@ name the offending line. Uploaded data is analysed in memory and not stored.
    |---|---|---|
    | Double top / bottom | Two highs (lows) within 20% of the pattern height of each other, at least 5 candles apart, height at least 2 ATR | a close beyond the dip (bounce) between them |
    | Head and shoulders / inverse | Middle high (low) beyond both shoulders, shoulders within 30% of the height, both shoulders beyond the neckline through the two inner swings | a close beyond the neckline |
-   | Ascending / descending triangle | 5–7 swings: one boundary flat (within 10% of the starting width), the other rising (falling) by at least 5% per touch, range contracting, closes inside the lines | a close beyond the flat boundary (a break of the sloped one rejects the pattern) |
-   | Symmetrical triangle | 5–7 swings with falling highs and rising lows | a close outside either line (the direction sets the bias) |
-   | Bullish / bearish flag | A pole of at least 4 ATR within 15 candles, then a 3–20 candle pause that gives back at most 40% of the pole | a close beyond the tip of the pole |
+   | Ascending / descending triangle | 5â€“7 swings: one boundary flat (within 10% of the starting width), the other rising (falling) by at least 5% per touch, range contracting, closes inside the lines | a close beyond the flat boundary (a break of the sloped one rejects the pattern) |
+   | Symmetrical triangle | 5â€“7 swings with falling highs and rising lows | a close outside either line (the direction sets the bias) |
+   | Bullish / bearish flag | A pole of at least 4 ATR within 15 candles, then a 3â€“20 candle pause that gives back at most 40% of the pole | a close beyond the tip of the pole |
 
 4. *Status.* A pattern is **developing** while the shape is in place but no
    candle has closed beyond its breakout level, and **confirmed** once one
    has. A close through the opposite side, or no breakout within a set
    number of candles, discards the pattern instead.
-5. *Score.* Each pattern gets 0–100 from named, weighted criteria (for
+5. *Score.* Each pattern gets 0â€“100 from named, weighted criteria (for
    example *Matching extremes*, *Prior trend*, *Strong pole*, *Breakout*).
    The results page lists every criterion with its weight, how far it was
-   met and the measurement behind it. 70+ reads as strong, 45–69 moderate.
+   met and the measurement behind it. 70+ reads as strong, 45â€“69 moderate.
 
 The exact thresholds are documented constants at the top of
 `src/patterns/reversal.rs`, `triangle.rs` and `flag.rs`.
