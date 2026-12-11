@@ -10,12 +10,13 @@ use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
-use crate::handlers::{Nav, pretty_time};
+use crate::handlers::{
+    Fields, MessageQuery, Nav, ToggleForm, TokenForm, field, parse_id, pretty_time,
+};
 use crate::market::{Interval, Symbol, format_price, format_time, market_href, market_label};
 use crate::models::monitor::{self, Alert, Monitor};
 use crate::models::user::User;
@@ -25,16 +26,6 @@ use crate::patterns::PatternKind;
 /// Alerts shown on a monitor's page and in the recent list.
 const MONITOR_ALERTS: i64 = 100;
 const RECENT_ALERTS: i64 = 20;
-
-/// A form with repeated fields (`pattern=a&pattern=b`), read as pairs.
-pub(crate) type Fields = Vec<(String, String)>;
-
-pub(crate) fn field<'a>(fields: &'a Fields, name: &str) -> &'a str {
-    fields
-        .iter()
-        .find(|(k, _)| k == name)
-        .map_or("", |(_, v)| v.as_str())
-}
 
 /// The selected patterns, or a message. Unknown values are rejected, not
 /// ignored, so a tampered form is noticed.
@@ -160,11 +151,6 @@ struct ListTemplate {
     tick_seconds: u64,
     message: Option<&'static str>,
     error: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct MessageQuery {
-    msg: Option<String>,
 }
 
 fn flash(query: &MessageQuery) -> Option<&'static str> {
@@ -306,15 +292,8 @@ pub async fn create(
     }
 }
 
-fn monitor_id(raw: &str) -> Result<i64, AppError> {
-    raw.parse::<i64>()
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or(AppError::NotFound)
-}
-
 async fn owned_monitor(state: &AppState, user: &User, raw_id: &str) -> Result<Monitor, AppError> {
-    monitor::find_for_user(&state.db, monitor_id(raw_id)?, user.id)
+    monitor::find_for_user(&state.db, parse_id(raw_id)?, user.id)
         .await?
         .ok_or(AppError::NotFound)
 }
@@ -408,14 +387,6 @@ pub async fn update_patterns(
     Ok(Redirect::to(&format!("/monitors/{}?msg=updated", m.id)).into_response())
 }
 
-#[derive(Deserialize)]
-pub struct ToggleForm {
-    csrf_token: String,
-    /// The state to switch to. Sending the target (rather than "flip")
-    /// makes a repeated submission harmless.
-    active: String,
-}
-
 /// `POST /monitors/{id}/toggle`: activates or deactivates a monitor.
 pub async fn toggle(
     State(state): State<AppState>,
@@ -425,22 +396,13 @@ pub async fn toggle(
     Form(form): Form<ToggleForm>,
 ) -> Result<Response, AppError> {
     csrf.verify(&form.csrf_token)?;
-    let active = match form.active.as_str() {
-        "true" => true,
-        "false" => false,
-        _ => return Err(AppError::NotFound),
-    };
-    let id = monitor_id(&id)?;
+    let active = form.target()?;
+    let id = parse_id(&id)?;
     if !monitor::set_active(&state.db, id, user.id, active).await? {
         return Err(AppError::NotFound);
     }
     let msg = if active { "resumed" } else { "paused" };
     Ok(Redirect::to(&format!("/monitors/{id}?msg={msg}")).into_response())
-}
-
-#[derive(Deserialize)]
-pub struct DeleteForm {
-    csrf_token: String,
 }
 
 /// `POST /monitors/{id}/delete`: deletes a monitor and its alerts.
@@ -449,10 +411,10 @@ pub async fn delete(
     RequireUser(user): RequireUser,
     csrf: CsrfToken,
     Path(id): Path<String>,
-    Form(form): Form<DeleteForm>,
+    Form(form): Form<TokenForm>,
 ) -> Result<Response, AppError> {
     csrf.verify(&form.csrf_token)?;
-    if !monitor::delete(&state.db, monitor_id(&id)?, user.id).await? {
+    if !monitor::delete(&state.db, parse_id(&id)?, user.id).await? {
         return Err(AppError::NotFound);
     }
     Ok(Redirect::to("/monitors?msg=deleted").into_response())

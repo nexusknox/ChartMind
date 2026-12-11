@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
-use crate::handlers::{Nav, pretty_time};
+use crate::handlers::{Nav, parse_id, pretty_time};
 use crate::market::{market_href, market_label};
 use crate::models::notification::{self, Filter, Notification};
 
@@ -182,13 +182,6 @@ pub async fn list(
     Ok(Html(page.render()?).into_response())
 }
 
-fn notification_id(raw: &str) -> Result<i64, AppError> {
-    raw.parse::<i64>()
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or(AppError::NotFound)
-}
-
 #[derive(Deserialize)]
 pub struct ReadForm {
     csrf_token: String,
@@ -207,7 +200,7 @@ pub async fn mark_read(
 ) -> Result<Response, AppError> {
     csrf.verify(&form.csrf_token)?;
     let view = View::parse(form.show.as_deref(), form.page.as_deref())?;
-    if !notification::mark_read(&state.db, notification_id(&id)?, user.id).await? {
+    if !notification::mark_read(&state.db, parse_id(&id)?, user.id).await? {
         return Err(AppError::NotFound);
     }
     Ok(Redirect::to(&view.href(Some("read"))).into_response())
@@ -228,7 +221,7 @@ pub async fn open(
     Form(form): Form<OpenForm>,
 ) -> Result<Response, AppError> {
     csrf.verify(&form.csrf_token)?;
-    let n = notification::find_for_user(&state.db, notification_id(&id)?, user.id)
+    let n = notification::find_for_user(&state.db, parse_id(&id)?, user.id)
         .await?
         .ok_or(AppError::NotFound)?;
     notification::mark_read(&state.db, n.id, user.id).await?;
@@ -253,7 +246,7 @@ pub async fn mark_all_read(
 ) -> Result<Response, AppError> {
     csrf.verify(&form.csrf_token)?;
     let view = View::parse(form.show.as_deref(), None)?;
-    let up_to = notification_id(&form.up_to)?;
+    let up_to = parse_id(&form.up_to)?;
     let changed = notification::mark_all_read(&state.db, user.id, up_to).await?;
     tracing::info!(user_id = user.id, changed, "notifications marked read");
     Ok(Redirect::to(&view.href(Some("all-read"))).into_response())

@@ -14,7 +14,10 @@ pub mod monitors;
 pub mod notifications;
 pub mod patterns;
 
+use serde::Deserialize;
+
 use crate::auth::CsrfToken;
+use crate::error::AppError;
 use crate::models::user::User;
 
 /// What the shared page header (`base.html`) shows. Every page template
@@ -56,5 +59,69 @@ pub fn pretty_time(iso: &str) -> String {
     match iso.split_once('T') {
         Some((date, time)) => format!("{date} {} UTC", time.get(..5).unwrap_or(time)),
         None => iso.to_owned(),
+    }
+}
+
+/// A positive database id from a URL path or form field. Anything else is
+/// "not found", like an id that does not exist.
+pub fn parse_id(raw: &str) -> Result<i64, AppError> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(AppError::NotFound)
+}
+
+/// A form with repeated fields (`pattern=a&pattern=b`), read as pairs.
+pub type Fields = Vec<(String, String)>;
+
+/// The first value of a form field, or `""`.
+pub fn field<'a>(fields: &'a Fields, name: &str) -> &'a str {
+    fields
+        .iter()
+        .find(|(k, _)| k == name)
+        .map_or("", |(_, v)| v.as_str())
+}
+
+/// `?msg=` after a redirect, naming a message the page shows.
+#[derive(Deserialize)]
+pub struct MessageQuery {
+    pub msg: Option<String>,
+}
+
+/// Pause or resume form. It sends the state to switch to (rather than
+/// "flip"), so a repeated submission is harmless.
+#[derive(Deserialize)]
+pub struct ToggleForm {
+    pub csrf_token: String,
+    pub active: String,
+}
+
+impl ToggleForm {
+    /// The requested state; anything but `true` or `false` is "not found".
+    pub fn target(&self) -> Result<bool, AppError> {
+        match self.active.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(AppError::NotFound),
+        }
+    }
+}
+
+/// A form that carries only its CSRF token, such as a delete button.
+#[derive(Deserialize)]
+pub struct TokenForm {
+    pub csrf_token: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_must_be_positive_numbers() {
+        assert_eq!(parse_id("42").unwrap(), 42);
+        for bad in ["0", "-3", "abc", "", "1.5", "99999999999999999999"] {
+            assert!(parse_id(bad).is_err(), "{bad}");
+        }
     }
 }

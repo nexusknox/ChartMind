@@ -16,7 +16,7 @@ use crate::AppState;
 use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
 use crate::handlers::chart_markers::{self, FindingSection};
-use crate::handlers::{Nav, pretty_time};
+use crate::handlers::{Nav, parse_id, pretty_time};
 use crate::models::ai_usage;
 use crate::models::chart::{self, Chart, ChartSummary, NewChart};
 use crate::models::conversation::{self, ChatMessage, Role};
@@ -332,12 +332,8 @@ struct ShowTemplate {
 }
 
 /// Parses a chart id from the URL; anything else is "not found".
-fn chart_id(raw: &str) -> Result<i64, AppError> {
-    raw.parse::<i64>().map_err(|_| AppError::NotFound)
-}
-
 async fn owned_chart(state: &AppState, user: &User, raw_id: &str) -> Result<Chart, AppError> {
-    chart::find_for_user(&state.db, chart_id(raw_id)?, user.id)
+    chart::find_for_user(&state.db, parse_id(raw_id)?, user.id)
         .await?
         .ok_or(AppError::NotFound)
 }
