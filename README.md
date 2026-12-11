@@ -7,12 +7,12 @@ setups you define.
 ChartMind is a learning and analysis tool. It does not give financial advice
 and never places trades.
 
-> **Status:** early development. User accounts, chart uploads, AI chart
-> analysis with annotations drawn on the chart, follow-up conversations
-> about each chart, a rule-based pattern scanner for OHLC candle data, live
-> Binance market data, automated pattern monitoring and custom patterns built
-> from predefined conditions are in place; in-app notifications are added in
-> a later stage.
+> **Status:** feature-complete for its first version. User accounts, chart
+> uploads, AI chart analysis with annotations drawn on the chart, follow-up
+> conversations about each chart, a rule-based pattern scanner for OHLC
+> candle data, live Binance market data, automated pattern monitoring,
+> custom patterns built from predefined conditions and an in-app alerts
+> inbox are in place.
 
 ## Quick start
 
@@ -72,6 +72,11 @@ for each step follow below.
    candle appears*) and choose whether all of them must happen on the same
    candle (AND) or any one is enough (OR). The pattern's page shows where it
    matched on recent candles, and alerts appear there as new candles match.
+10. **Read your alerts:** every new alert (and every developing pattern that
+    later confirms) shows up under *Alerts* in the menu, with the number of
+    unread alerts next to it. Mark alerts as read one by one or all at once,
+    review previous alerts, or open the monitor, custom pattern or market an
+    alert is about. The dashboard shows the latest alerts too.
 
 Without an OpenAI key the upload button reads *Upload* and charts are stored
 without analysis. Add the key and restart, then use *Analyse chart* on the
@@ -108,6 +113,7 @@ cp .env.example .env
 | `BINANCE_LIVE_UPDATES` | no     | `true`                               | Keep a WebSocket open for live candles (`false` = REST only) |
 | `MAX_UPLOAD_SIZE_MB` | no       | `10`                                 | Chart upload limit (1–50)                  |
 | `UPLOAD_DIR`         | no       | `uploads`                            | Where uploaded chart images are stored     |
+| `AI_DAILY_LIMIT`     | no       | `50`                                 | OpenAI requests (analyses + questions) per user in any 24 hours (1–10000) |
 | `RUST_LOG`           | no       | `info`                               | Log level filter                           |
 
 The application checks the configuration on startup and lists every problem
@@ -146,8 +152,23 @@ the login page.
   and logging out deletes the session on the server.
 - Every form carries a CSRF token, and state-changing requests that the
   browser marks as cross-site are refused.
-- With `APP_ENV=production` cookies are marked `Secure`, so run production
-  behind HTTPS.
+- After 10 failed logins for one email address within 15 minutes, further
+  attempts for that address are refused for the rest of the 15 minutes
+  (whether or not the account exists, so this reveals nothing). Failed
+  logins are logged with the account id, never the email.
+- At most one password hash per CPU core runs at a time (each Argon2 hash
+  uses about 19 MiB), so a burst of logins cannot exhaust memory.
+  Passwords longer than 128 characters are refused before hashing.
+- Every response carries a strict Content-Security-Policy (only ChartMind's
+  own scripts, styles and images; no framing), `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`.
+  Pages are sent with `Cache-Control: no-store`.
+- Each user can start at most `AI_DAILY_LIMIT` OpenAI requests (chart
+  analyses and questions, successful or not) in any 24 hours, so one
+  account cannot run up the API bill. Over the limit, questions are refused
+  and new uploads are stored with an analysis that can be retried later.
+- With `APP_ENV=production` cookies are marked `Secure` and browsers are
+  told to use HTTPS only (HSTS), so run production behind HTTPS.
 
 ## Chart analysis
 
@@ -395,6 +416,29 @@ list and choose **all** (AND: every condition on the same candle) or **any**
 The conditions are in `src/patterns/conditions.rs` (plain computation, no
 I/O); storage is in `src/models/custom_pattern.rs`.
 
+## Alerts and notifications
+
+Every alert creates an in-app notification in the same database
+transaction, so an alert never exists without one. A market monitor's
+pattern notifies once when it is first detected and once more if it later
+confirms; a custom pattern notifies once per matching candle.
+
+- **Inbox (`/notifications`):** *New* lists unread alerts, *All alerts*
+  every alert, newest first, 25 per page. Each alert links to its market and
+  to the monitor or custom pattern that raised it (opening it marks it
+  read). *Mark all as read* only marks alerts up to the newest one on the
+  page, so an alert arriving meanwhile stays unread.
+- **Unread count:** shown next to *Alerts* on every page, loaded in the same
+  query that identifies the signed-in user.
+- **Privacy:** every query is scoped to the signed-in user; another user's
+  alert is "not found".
+
+### Data retention
+
+Once an hour the background task removes records that are no longer
+needed: alerts older than 180 days (with their notifications), OpenAI usage
+records older than a day, and expired sessions.
+
 ## Tests
 
 ```sh
@@ -405,9 +449,12 @@ The tests never call the real OpenAI or Binance APIs; small local servers
 stand in for them, including a WebSocket server that hangs up to test
 reconnection. Monitoring is tested end to end against a stand-in that serves
 a built-in sample's candles, and custom patterns against a stand-in whose
-newest candle is a bullish engulfing candle. The pattern engine is tested with hand-built candle series for each
-pattern, near-misses that must not match, invalid candles, flat data and a
-5,000-candle random walk.
+newest candle is a bullish engulfing candle. The pattern engine is tested
+with hand-built candle series for each pattern, near-misses that must not
+match, invalid candles, flat data and a 5,000-candle random walk.
+
+The HTTP tests share one cookie-keeping test client (`tests/common/mod.rs`)
+that drives the full router in-process against a fresh SQLite database.
 
 ## Project layout
 
@@ -418,22 +465,25 @@ src/
   config.rs   environment variable parsing and validation
   db.rs       SQLite connection pool and migrations
   error.rs    handler error type and HTML error page
-  auth.rs     session cookies, signed-in user extractors, CSRF protection
+  auth.rs     session cookies, signed-in user extractors, CSRF protection,
+              security headers
   models/     database records and queries (users, sessions, charts,
-              monitors, custom patterns and alerts)
+              monitors, custom patterns, alerts, notifications, AI usage)
   patterns/   deterministic pattern engine: candle validation, swing
               points, pattern rules, scoring, built-in samples, and the
               custom pattern conditions
   market/     Binance market data: REST client, WebSocket stream, cache
   monitoring.rs  background evaluation of market monitors, custom patterns
-                 and alerts
-  services/   business logic (passwords, uploads, analysis, annotation
-              positions, conversations, OpenAI client, candle CSV parsing)
+                 and alerts, and hourly pruning of old records
+  services/   business logic (passwords, login throttling, uploads,
+              analysis, annotation positions, conversations, OpenAI client,
+              candle CSV parsing)
   routes/     URL routing and middleware
   handlers/   request handlers
 templates/    Askama HTML templates
 static/       CSS and JavaScript (annotations.js draws the chart markers,
               market.js keeps market pages current)
-tests/        HTTP integration tests (OpenAI is replaced by a local stand-in)
+tests/        HTTP integration tests (OpenAI and Binance are replaced by
+              local stand-ins; common/ holds the shared test client)
 uploads/      uploaded chart images (created at runtime, not committed)
 ```
