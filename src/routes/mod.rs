@@ -11,7 +11,7 @@ use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use crate::AppState;
-use crate::auth::csrf_protect;
+use crate::auth::{csrf_protect, security_headers};
 use crate::handlers::{
     auth, charts, custom_patterns, dashboard, health, home, markets, monitors, notifications,
     patterns,
@@ -85,6 +85,10 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(home::not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))

@@ -232,6 +232,43 @@ pub async fn csrf_protect(State(state): State<AppState>, mut req: Request, next:
     response
 }
 
+/// Content Security Policy for every response. Pages use only ChartMind's
+/// own scripts, styles and images (chart screenshots are served from
+/// `/charts/{id}/image`); nothing inline, so the policy can be strict.
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data:; \
+     object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/// Adds security headers to every response: a strict CSP, no framing
+/// (clickjacking), no MIME sniffing, no full referrers to other sites, and
+/// no caching of pages (they can show private data). In production, where
+/// the app sits behind HTTPS, browsers are also told to keep using HTTPS.
+/// Headers a handler already set are kept.
+pub async fn security_headers(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    use axum::http::header::{
+        CACHE_CONTROL, CONTENT_SECURITY_POLICY as CSP, REFERRER_POLICY, STRICT_TRANSPORT_SECURITY,
+        X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+    };
+    let is_static = req.uri().path().starts_with("/static/");
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    let mut set = |name, value: &'static str| {
+        if !headers.contains_key(&name) {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+    };
+    set(CSP, CONTENT_SECURITY_POLICY);
+    set(X_FRAME_OPTIONS, "DENY");
+    set(X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(REFERRER_POLICY, "same-origin");
+    if !is_static {
+        set(CACHE_CONTROL, "no-store");
+    }
+    if state.config.is_production() {
+        set(STRICT_TRANSPORT_SECURITY, "max-age=31536000");
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

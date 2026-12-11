@@ -1,5 +1,7 @@
 //! End-to-end tests that send requests through the full router.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use axum::Router;
@@ -108,4 +110,35 @@ async fn missing_static_file_is_404() {
     let (status, _, _) = get(app, "/static/css/missing.css").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let _ = tokio::fs::remove_dir_all(dir).await;
+}
+
+#[tokio::test]
+async fn responses_carry_security_headers() {
+    let mut client = common::Client::new("http-headers", &[]).await;
+    for uri in ["/", "/login", "/no-such-page", "/static/css/style.css"] {
+        let res = client.get(uri).await;
+        let h = &res.headers;
+        let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.contains("default-src 'self'"), "{uri}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{uri}");
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{uri}");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
+        assert_eq!(h[header::REFERRER_POLICY], "same-origin", "{uri}");
+        assert!(
+            !h.contains_key(header::STRICT_TRANSPORT_SECURITY),
+            "HTTPS only in production"
+        );
+    }
+    // Pages may show private data and are not cached; static files may be.
+    let page = client.get("/login").await;
+    assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
+    let css = client.get("/static/css/style.css").await;
+    assert!(!css.headers.contains_key(header::CACHE_CONTROL));
+
+    let mut production =
+        common::Client::new("http-headers-prod", &[("APP_ENV", "production")]).await;
+    let res = production.get("/").await;
+    assert!(res.headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
+    client.cleanup().await;
+    production.cleanup().await;
 }
