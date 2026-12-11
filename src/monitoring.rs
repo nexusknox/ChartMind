@@ -22,6 +22,13 @@
 //! engine drops once they fail or go stale), and confirmed patterns whose
 //! breakout candle is among the last [`RECENT_BREAKOUT_CANDLES`] candles.
 //! A new monitor therefore does not raise alerts for history.
+//!
+//! The same pass evaluates users' custom patterns
+//! ([`crate::patterns::conditions`]) on the same candles: each newly closed
+//! candle is checked once, and a match is stored once per pattern and
+//! candle. A custom pattern that has not been evaluated yet starts with the
+//! newest closed candle; after an outage it catches up on at most
+//! [`CUSTOM_CATCH_UP_CANDLES`] candles.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -32,7 +39,9 @@ use tokio::sync::watch;
 
 use crate::market::service::SETTLE_MILLIS;
 use crate::market::{Interval, Kline, MarketData, Symbol, format_price, format_time, now_millis};
+use crate::models::custom_pattern::{self, CustomPattern};
 use crate::models::monitor::{self, Monitor, NewAlert, Recorded};
+use crate::patterns::conditions::{Combine, ConditionKind, Hit, Rule};
 use crate::patterns::{self, Analysis, Candle, PatternKind, Status};
 
 /// How often the evaluator wakes up. Candles close at most once a minute,
@@ -41,6 +50,9 @@ pub const TICK: Duration = Duration::from_secs(15);
 pub const MAX_CONCURRENT_MARKETS: usize = 4;
 /// A confirmed pattern alerts only if it broke out this recently.
 pub const RECENT_BREAKOUT_CANDLES: usize = 5;
+/// The most candles a custom pattern evaluates in one pass, if several
+/// closed since its last evaluation.
+pub const CUSTOM_CATCH_UP_CANDLES: usize = 5;
 
 /// Open time of the newest candle that has closed (and settled) at `now`.
 pub fn latest_closed_open_time(now: i64, interval: Interval) -> i64 {
@@ -48,11 +60,10 @@ pub fn latest_closed_open_time(now: i64, interval: Interval) -> i64 {
     ((now - SETTLE_MILLIS).div_euclid(ms) - 1) * ms
 }
 
-/// Whether a monitor has a closed candle it has not evaluated yet.
-pub fn is_due(monitor: &Monitor, interval: Interval, now: i64) -> bool {
-    monitor
-        .last_candle_time
-        .is_none_or(|t| t < latest_closed_open_time(now, interval))
+/// Whether a monitor or custom pattern whose newest evaluated candle opened
+/// at `last_candle_time` has a closed candle it has not evaluated yet.
+pub fn is_due(last_candle_time: Option<i64>, interval: Interval, now: i64) -> bool {
+    last_candle_time.is_none_or(|t| t < latest_closed_open_time(now, interval))
 }
 
 fn summary(p: &patterns::DetectedPattern, klines: &[Kline]) -> String {
@@ -119,6 +130,58 @@ pub fn alerts_from(
         .collect()
 }
 
+/// Describes a custom pattern match in one line, e.g. `All conditions
+/// met on the candle opened 2026-01-01 09:00 UTC (close 101.50): ...`.
+pub fn custom_summary(rule: &Rule, hits: &[Hit], kline: &Kline) -> String {
+    let what = match (rule.combine, rule.conditions.len()) {
+        (_, 1) => "Condition met",
+        (Combine::All, _) => "All conditions met",
+        (Combine::Any, _) => "Conditions met",
+    };
+    let details: Vec<String> = hits
+        .iter()
+        .map(|h| match h.condition.kind() {
+            // The level of an engulfing candle is its own close, already shown.
+            ConditionKind::BullishEngulfing | ConditionKind::BearishEngulfing => h.condition.name(),
+            _ => format!("{} (level {})", h.condition.name(), format_price(h.level)),
+        })
+        .collect();
+    format!(
+        "{what} on the candle opened {} UTC (close {}): {}.",
+        format_time(kline.open_time),
+        format_price(kline.close),
+        details.join("; ")
+    )
+}
+
+/// The alerts a custom pattern should receive for `klines` (closed
+/// candles, oldest first): matches on candles it has not evaluated yet,
+/// at most [`CUSTOM_CATCH_UP_CANDLES`] of the newest, or only the newest
+/// candle if it has never been evaluated.
+pub fn custom_alerts_from(
+    klines: &[Kline],
+    candles: &[Candle],
+    rule: &Rule,
+    last_candle_time: Option<i64>,
+) -> Vec<custom_pattern::NewAlert> {
+    let unevaluated = match last_candle_time {
+        Some(t) => klines.iter().rev().take_while(|k| k.open_time > t).count(),
+        None => 1,
+    };
+    let count = unevaluated.min(CUSTOM_CATCH_UP_CANDLES).min(klines.len());
+    rule.matches(candles, klines.len() - count..klines.len())
+        .into_iter()
+        .map(|m| {
+            let kline = &klines[m.index];
+            custom_pattern::NewAlert {
+                candle_time: kline.open_time,
+                close: kline.close,
+                summary: custom_summary(rule, &m.hits, kline),
+            }
+        })
+        .collect()
+}
+
 /// What one evaluation pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PassReport {
@@ -126,6 +189,8 @@ pub struct PassReport {
     pub monitors_evaluated: usize,
     pub alerts_created: usize,
     pub alerts_confirmed: usize,
+    pub custom_patterns_evaluated: usize,
+    pub custom_alerts_created: usize,
     pub failures: usize,
 }
 
@@ -135,29 +200,52 @@ impl PassReport {
         self.monitors_evaluated += other.monitors_evaluated;
         self.alerts_created += other.alerts_created;
         self.alerts_confirmed += other.alerts_confirmed;
+        self.custom_patterns_evaluated += other.custom_patterns_evaluated;
+        self.custom_alerts_created += other.custom_alerts_created;
         self.failures += other.failures;
     }
 }
 
-/// Evaluates every active monitor that is due, once.
+/// The monitors and custom patterns waiting for one market's new candles.
+#[derive(Default)]
+struct Waiting {
+    monitors: Vec<Monitor>,
+    custom: Vec<CustomPattern>,
+}
+
+/// Evaluates every active monitor and custom pattern that is due, once.
 pub async fn run_once(db: &SqlitePool, market: &MarketData) -> Result<PassReport, sqlx::Error> {
     let now = now_millis();
-    let mut groups: BTreeMap<(Symbol, Interval), Vec<Monitor>> = BTreeMap::new();
+    let mut groups: BTreeMap<(Symbol, Interval), Waiting> = BTreeMap::new();
     for m in monitor::list_active(db).await? {
         let Some((symbol, interval)) = m.market() else {
             tracing::warn!(monitor_id = m.id, "monitor has an unsupported market");
             continue;
         };
-        if is_due(&m, interval, now) {
-            groups.entry((symbol, interval)).or_default().push(m);
+        if is_due(m.last_candle_time, interval, now) {
+            groups
+                .entry((symbol, interval))
+                .or_default()
+                .monitors
+                .push(m);
+        }
+    }
+    for p in custom_pattern::list_active(db).await? {
+        let Some((symbol, interval)) = p.market() else {
+            tracing::warn!(
+                custom_pattern_id = p.id,
+                "custom pattern has an unsupported market"
+            );
+            continue;
+        };
+        if is_due(p.last_candle_time, interval, now) {
+            groups.entry((symbol, interval)).or_default().custom.push(p);
         }
     }
 
     let mut report = PassReport::default();
     let mut results = futures_util::stream::iter(groups)
-        .map(|((symbol, interval), monitors)| {
-            evaluate_market(db, market, symbol, interval, monitors)
-        })
+        .map(|((symbol, interval), waiting)| evaluate_market(db, market, symbol, interval, waiting))
         .buffer_unordered(MAX_CONCURRENT_MARKETS);
     while let Some(result) = results.next().await {
         report.add(result?);
@@ -174,15 +262,18 @@ async fn evaluate_market(
     market: &MarketData,
     symbol: Symbol,
     interval: Interval,
-    monitors: Vec<Monitor>,
+    waiting: Waiting,
 ) -> Result<PassReport, sqlx::Error> {
     let mut report = PassReport::default();
     let snapshot = match market.candles(symbol, interval).await {
         Ok(s) if !s.stale => s,
         Ok(_) | Err(_) => {
             tracing::warn!(%symbol, %interval, "market data unavailable for monitors");
-            for m in &monitors {
+            for m in &waiting.monitors {
                 monitor::record_check(db, m.id, None, Some(DATA_UNAVAILABLE)).await?;
+            }
+            for p in &waiting.custom {
+                custom_pattern::record_check(db, p.id, None, Some(DATA_UNAVAILABLE)).await?;
             }
             report.failures += 1;
             return Ok(report);
@@ -192,35 +283,66 @@ async fn evaluate_market(
     let Some(newest) = klines.last().map(|k| k.open_time) else {
         return Ok(report);
     };
-    let waiting: Vec<Monitor> = monitors
+    let monitors: Vec<Monitor> = waiting
+        .monitors
         .into_iter()
         .filter(|m| m.last_candle_time.is_none_or(|t| t < newest))
         .collect();
-    if waiting.is_empty() {
+    let custom: Vec<CustomPattern> = waiting
+        .custom
+        .into_iter()
+        .filter(|p| p.last_candle_time.is_none_or(|t| t < newest))
+        .collect();
+    if monitors.is_empty() && custom.is_empty() {
         return Ok(report);
     }
 
-    // The engine is pure CPU work; keep it off the async worker threads.
     let candles: Option<Vec<Candle>> = klines.iter().map(Kline::to_candle).collect();
-    let analysis = match candles {
-        Some(candles) => tokio::task::spawn_blocking(move || patterns::detect(&candles))
-            .await
-            .ok()
-            .and_then(Result::ok),
-        None => None,
+    let Some(candles) = candles else {
+        tracing::warn!(%symbol, %interval, "market data has an invalid candle");
+        for m in &monitors {
+            monitor::record_check(db, m.id, Some(newest), Some(DATA_UNAVAILABLE)).await?;
+        }
+        for p in &custom {
+            custom_pattern::record_check(db, p.id, Some(newest), Some(DATA_UNAVAILABLE)).await?;
+        }
+        report.failures += 1;
+        return Ok(report);
     };
+    report.markets_evaluated += 1;
+    if !monitors.is_empty() {
+        evaluate_monitors(db, &klines, &candles, monitors, &mut report).await?;
+    }
+    evaluate_custom(db, &klines, &candles, custom, &mut report).await?;
+    Ok(report)
+}
+
+async fn evaluate_monitors(
+    db: &SqlitePool,
+    klines: &[Kline],
+    candles: &[Candle],
+    waiting: Vec<Monitor>,
+    report: &mut PassReport,
+) -> Result<(), sqlx::Error> {
+    let newest = klines[klines.len() - 1].open_time;
+    let (symbol, interval) = (&waiting[0].symbol, &waiting[0].interval);
+    // The engine is pure CPU work; keep it off the async worker threads.
+    let owned = candles.to_vec();
+    let analysis = tokio::task::spawn_blocking(move || patterns::detect(&owned))
+        .await
+        .ok()
+        .and_then(Result::ok);
     let Some(analysis) = analysis else {
         tracing::warn!(%symbol, %interval, candles = klines.len(), "pattern detection failed");
         for m in &waiting {
             monitor::record_check(db, m.id, Some(newest), Some(DATA_UNAVAILABLE)).await?;
         }
         report.failures += 1;
-        return Ok(report);
+        return Ok(());
     };
 
-    report.markets_evaluated += 1;
     for m in &waiting {
-        for alert in alerts_from(&klines, &analysis, &m.pattern_kinds()) {
+        for alert in alerts_from(klines, &analysis, &m.pattern_kinds()) {
             match monitor::record_alert(db, m, &alert).await? {
                 Recorded::Created => {
                     report.alerts_created += 1;
@@ -248,7 +370,38 @@ async fn evaluate_market(
         monitor::record_check(db, m.id, Some(newest), None).await?;
         report.monitors_evaluated += 1;
     }
-    Ok(report)
+    Ok(())
+}
+
+/// Checks each custom pattern's rule on its unevaluated candles. The
+/// checks look at a handful of candles each, so they run inline.
+async fn evaluate_custom(
+    db: &SqlitePool,
+    klines: &[Kline],
+    candles: &[Candle],
+    waiting: Vec<CustomPattern>,
+    report: &mut PassReport,
+) -> Result<(), sqlx::Error> {
+    let newest = klines[klines.len() - 1].open_time;
+    for p in &waiting {
+        let rule = p.rule();
+        for alert in custom_alerts_from(klines, candles, &rule, p.last_candle_time) {
+            if custom_pattern::record_alert(db, p, &alert).await? {
+                report.custom_alerts_created += 1;
+                tracing::info!(
+                    custom_pattern_id = p.id,
+                    user_id = p.user_id,
+                    symbol = %p.symbol,
+                    interval = %p.interval,
+                    candle_time = alert.candle_time,
+                    "custom pattern alert created"
+                );
+            }
+        }
+        custom_pattern::record_check(db, p.id, Some(newest), None).await?;
+        report.custom_patterns_evaluated += 1;
+    }
+    Ok(())
 }
 
 /// Runs [`run_once`] every [`TICK`] until `shutdown` becomes `true`. A pass
@@ -298,6 +451,67 @@ mod tests {
                 closed: true,
             })
             .collect()
+    }
+
+    /// Quiet candles with a bullish engulfing candle at each of `at`.
+    fn engulfing_series(len: usize, at: &[usize]) -> Vec<Candle> {
+        (0..len)
+            .map(|i| {
+                if at.contains(&i) {
+                    Candle::new(99.5, 107.0, 99.0, 106.0).unwrap()
+                } else if at.contains(&(i + 1)) {
+                    Candle::new(105.0, 106.0, 99.0, 100.0).unwrap()
+                } else {
+                    Candle::new(100.0, 100.5, 99.5, 100.2).unwrap()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn custom_patterns_check_only_unevaluated_candles() {
+        use crate::patterns::conditions::{Combine, Condition, Rule};
+        let rule = Rule {
+            combine: Combine::Any,
+            conditions: vec![Condition::BullishEngulfing],
+        };
+        let times = |alerts: &[custom_pattern::NewAlert], klines: &[Kline]| -> Vec<usize> {
+            alerts
+                .iter()
+                .map(|a| {
+                    klines
+                        .iter()
+                        .position(|k| k.open_time == a.candle_time)
+                        .unwrap()
+                })
+                .collect()
+        };
+        // Engulfing candles at 10, 25 and 28 of 30.
+        let candles = engulfing_series(30, &[10, 25, 28]);
+        let klines = klines_for(&candles, Interval::H1);
+
+        // Never evaluated: only the newest candle, which does not match.
+        assert!(custom_alerts_from(&klines, &candles, &rule, None).is_empty());
+        // Evaluated up to candle 26: candles 27 to 29 are new.
+        let since = Some(klines[26].open_time);
+        let alerts = custom_alerts_from(&klines, &candles, &rule, since);
+        assert_eq!(times(&alerts, &klines), vec![28]);
+        assert!(
+            alerts[0]
+                .summary
+                .starts_with("Condition met on the candle opened")
+        );
+        assert!(
+            alerts[0].summary.contains("bullish engulfing"),
+            "{}",
+            alerts[0].summary
+        );
+        // Long behind: at most CUSTOM_CATCH_UP_CANDLES candles (25..=29).
+        let alerts = custom_alerts_from(&klines, &candles, &rule, Some(klines[5].open_time));
+        assert_eq!(times(&alerts, &klines), vec![25, 28]);
+        // Up to date: nothing new.
+        let alerts = custom_alerts_from(&klines, &candles, &rule, Some(klines[29].open_time));
+        assert!(alerts.is_empty());
     }
 
     #[test]
