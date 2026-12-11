@@ -512,3 +512,54 @@ async fn pattern_names_are_escaped() {
     }
     client.cleanup().await;
 }
+
+#[tokio::test]
+async fn a_database_error_in_one_market_does_not_stop_the_others() {
+    let (url, _fake) = start_fake().await;
+    let mut client = Client::new("custom-isolation", &[("BINANCE_REST_URL", url.as_str())]).await;
+    client.register("trader@example.com").await;
+    let btc = client.create(ENGULFING).await;
+    let eth = client
+        .create("name=Eth&symbol=ethusdt&interval=1h&match=any&condition=bullish-engulfing")
+        .await;
+    // Writing ETH alerts fails.
+    sqlx::query(
+        "CREATE TRIGGER fail_eth BEFORE INSERT ON custom_pattern_alerts \
+         WHEN NEW.symbol = 'ethusdt' BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
+    )
+    .execute(client.db())
+    .await
+    .unwrap();
+
+    let report = monitoring::run_once(client.db(), &client.state.market)
+        .await
+        .unwrap();
+    assert_eq!(report.failures, 1, "{report:?}");
+    assert_eq!(
+        report.custom_alerts_created, 1,
+        "BTC still alerted: {report:?}"
+    );
+    let checked = |id: i64| {
+        let db = client.db().clone();
+        async move {
+            custom_pattern::find_for_user(&db, id, 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_candle_time
+                .is_some()
+        }
+    };
+    assert!(checked(btc).await);
+    assert!(!checked(eth).await, "ETH is retried on the next pass");
+
+    sqlx::query("DROP TRIGGER fail_eth")
+        .execute(client.db())
+        .await
+        .unwrap();
+    let report = monitoring::run_once(client.db(), &client.state.market)
+        .await
+        .unwrap();
+    assert_eq!((report.failures, report.custom_alerts_created), (0, 1));
+    client.cleanup().await;
+}

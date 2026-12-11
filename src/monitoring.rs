@@ -31,9 +31,10 @@
 //! [`CUSTOM_CATCH_UP_CANDLES`] candles.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use sqlx::SqlitePool;
 use tokio::sync::watch;
 
@@ -245,10 +246,23 @@ pub async fn run_once(db: &SqlitePool, market: &MarketData) -> Result<PassReport
 
     let mut report = PassReport::default();
     let mut results = futures_util::stream::iter(groups)
-        .map(|((symbol, interval), waiting)| evaluate_market(db, market, symbol, interval, waiting))
+        .map(|((symbol, interval), waiting)| async move {
+            let result = evaluate_market(db, market, symbol, interval, waiting).await;
+            (symbol, interval, result)
+        })
         .buffer_unordered(MAX_CONCURRENT_MARKETS);
-    while let Some(result) = results.next().await {
-        report.add(result?);
+    // A database error in one market (say, a monitor deleted while its
+    // alert was being written) is logged and counted; the other markets
+    // still finish. That market is retried on the next pass, because its
+    // monitors' progress was not recorded.
+    while let Some((symbol, interval, result)) = results.next().await {
+        match result {
+            Ok(market_report) => report.add(market_report),
+            Err(err) => {
+                tracing::error!(%symbol, %interval, %err, "market evaluation failed");
+                report.failures += 1;
+            }
+        }
     }
     Ok(report)
 }
@@ -413,13 +427,17 @@ pub async fn run(db: SqlitePool, market: MarketData, mut shutdown: watch::Receiv
         if *shutdown.borrow() {
             break;
         }
+        // A panic in a pass (a bug) is caught and logged so monitoring
+        // carries on with the next pass instead of stopping silently.
+        let pass = AssertUnwindSafe(run_once(&db, &market)).catch_unwind();
         tokio::select! {
-            result = run_once(&db, &market) => match result {
-                Ok(report) if report != PassReport::default() => {
+            result = pass => match result {
+                Ok(Ok(report)) if report != PassReport::default() => {
                     tracing::info!(?report, "monitoring pass finished");
                 }
-                Ok(_) => {}
-                Err(err) => tracing::error!(%err, "monitoring pass failed"),
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => tracing::error!(%err, "monitoring pass failed"),
+                Err(_) => tracing::error!("monitoring pass panicked; continuing with the next pass"),
             },
             _ = shutdown.changed() => break,
         }
