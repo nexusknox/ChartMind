@@ -18,6 +18,7 @@
 //! patterns fail often, and nothing here predicts what price will do.
 
 pub mod candle;
+pub mod conditions;
 mod flag;
 mod reversal;
 pub mod samples;
