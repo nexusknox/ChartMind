@@ -2,30 +2,28 @@
 //! evaluation against a local Binance stand-in, deduplicated alerts and
 //! clean shutdown. No test talks to the real Binance API.
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
-use axum::http::{Request, StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response as AxumResponse};
 use axum::routing::get;
-use chartmind::config::Config;
+use chartmind::db;
 use chartmind::market::{Interval, MarketData, now_millis};
 use chartmind::models::monitor::{self, NewAlert, Recorded};
 use chartmind::monitoring;
 use chartmind::patterns::{PatternKind, samples};
-use chartmind::{AppState, db, routes};
 use sqlx::SqlitePool;
 use tokio::net::TcpListener;
-use tower::ServiceExt;
 use url::Url;
 
-const PASSWORD: &str = "correct horse battery";
+use common::{Client, Response};
 
 // ---------------------------------------------------------------------------
 // A Binance stand-in that serves a built-in sample's candles as the most
@@ -97,128 +95,13 @@ async fn start_fake(sample: &'static str) -> (Url, FakeBinance) {
 
 // ---------------------------------------------------------------------------
 
-struct Response {
-    status: StatusCode,
-    location: Option<String>,
-    body: String,
+trait MonitorClient {
+    async fn create_monitor(&mut self, symbol: &str, interval: &str, patterns: &[&str]) -> i64;
+    async fn submit_monitor(&mut self, symbol: &str, interval: &str, patterns: &[&str])
+    -> Response;
 }
 
-struct Client {
-    app: Router,
-    state: AppState,
-    dir: PathBuf,
-    cookies: BTreeMap<String, String>,
-}
-
-fn config(dir: &Path, rest: &Url) -> Config {
-    let database_url = format!("sqlite://{}", dir.join("test.db").display());
-    Config::from_lookup(|key| match key {
-        "APP_HOST" => Some("127.0.0.1".into()),
-        "APP_PORT" => Some("3000".into()),
-        "DATABASE_URL" => Some(database_url.clone()),
-        "UPLOAD_DIR" => Some(dir.join("uploads").display().to_string()),
-        "BINANCE_REST_URL" => Some(rest.to_string()),
-        "BINANCE_LIVE_UPDATES" => Some("false".into()),
-        _ => None,
-    })
-    .unwrap()
-}
-
-impl Client {
-    async fn new(name: &str, rest: &Url) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("chartmind-monitors-{}-{name}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        let config = config(&dir, rest);
-        let pool = db::connect(&config.database_url).await.unwrap();
-        let state = AppState::new(pool, config).unwrap();
-        let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
-        Client {
-            app: routes::router(state.clone(), &static_dir),
-            state,
-            dir,
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    /// A second browser session against the same application.
-    fn other_session(&self) -> Client {
-        Client {
-            app: self.app.clone(),
-            state: self.state.clone(),
-            dir: self.dir.clone(),
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    fn db(&self) -> &SqlitePool {
-        &self.state.db
-    }
-
-    async fn send(&mut self, mut request: Request<Body>) -> Response {
-        if !self.cookies.is_empty() {
-            let cookie = self
-                .cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ");
-            request
-                .headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
-        }
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        for cookie in response.headers().get_all(header::SET_COOKIE) {
-            let cookie = cookie.to_str().unwrap();
-            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
-            self.cookies.insert(name.to_owned(), value.to_owned());
-        }
-        let location = response
-            .headers()
-            .get(header::LOCATION)
-            .map(|v| v.to_str().unwrap().to_owned());
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        Response {
-            status,
-            location,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        }
-    }
-
-    async fn get(&mut self, uri: &str) -> Response {
-        self.send(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-    }
-
-    async fn csrf(&mut self, uri: &str) -> String {
-        let page = self.get(uri).await;
-        let marker = r#"name="csrf_token" value=""#;
-        let start = page.body.find(marker).expect("page has a CSRF field") + marker.len();
-        page.body[start..start + 64].to_owned()
-    }
-
-    async fn post(&mut self, uri: &str, body: &str) -> Response {
-        self.send(
-            Request::post(uri)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body.to_owned()))
-                .unwrap(),
-        )
-        .await
-    }
-
-    async fn register(&mut self, email: &str) {
-        let token = self.csrf("/register").await;
-        let body = format!(
-            "email={email}&password={pw}&password_confirm={pw}&csrf_token={token}",
-            email = email.replace('@', "%40"),
-            pw = PASSWORD.replace(' ', "+"),
-        );
-        let res = self.post("/register", &body).await;
-        assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
-    }
-
+impl MonitorClient for Client {
     /// Creates a monitor through the form and returns its id.
     async fn create_monitor(&mut self, symbol: &str, interval: &str, patterns: &[&str]) -> i64 {
         let res = self.submit_monitor(symbol, interval, patterns).await;
@@ -246,10 +129,6 @@ impl Client {
         }
         self.post("/monitors", &body).await
     }
-
-    async fn cleanup(self) {
-        let _ = tokio::fs::remove_dir_all(self.dir).await;
-    }
 }
 
 async fn alert_count(db: &SqlitePool) -> i64 {
@@ -262,7 +141,7 @@ async fn alert_count(db: &SqlitePool) -> i64 {
 #[tokio::test]
 async fn monitor_pages_require_login() {
     let (url, _fake) = start_fake("bullish-flag").await;
-    let mut client = Client::new("login", &url).await;
+    let mut client = Client::new("monitors-login", &[("BINANCE_REST_URL", url.as_str())]).await;
     for uri in ["/monitors", "/monitors/1"] {
         let res = client.get(uri).await;
         assert_eq!(res.status, StatusCode::SEE_OTHER, "{uri}");
@@ -274,7 +153,7 @@ async fn monitor_pages_require_login() {
 #[tokio::test]
 async fn users_create_pause_edit_and_delete_monitors() {
     let (url, _fake) = start_fake("bullish-flag").await;
-    let mut client = Client::new("crud", &url).await;
+    let mut client = Client::new("monitors-crud", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
 
     let id = client
@@ -374,7 +253,7 @@ async fn users_create_pause_edit_and_delete_monitors() {
 #[tokio::test]
 async fn invalid_monitor_forms_are_rejected() {
     let (url, _fake) = start_fake("bullish-flag").await;
-    let mut client = Client::new("invalid", &url).await;
+    let mut client = Client::new("monitors-invalid", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let cases: &[(&str, &str, &[&str], &str)] = &[
         ("dogeusdt", "1h", &["double-top"], "Choose a trading pair"),
@@ -413,7 +292,7 @@ async fn invalid_monitor_forms_are_rejected() {
 #[tokio::test]
 async fn monitors_and_alerts_are_private() {
     let (url, _fake) = start_fake("bullish-flag").await;
-    let mut owner = Client::new("private", &url).await;
+    let mut owner = Client::new("monitors-private", &[("BINANCE_REST_URL", url.as_str())]).await;
     owner.register("owner@example.com").await;
     let id = owner
         .create_monitor("btcusdt", "1h", &["bullish-flag"])
@@ -465,7 +344,7 @@ async fn monitors_and_alerts_are_private() {
 #[tokio::test]
 async fn evaluation_creates_one_alert_per_detection() {
     let (url, fake) = start_fake("bullish-flag").await;
-    let mut client = Client::new("evaluate", &url).await;
+    let mut client = Client::new("monitors-evaluate", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let flag = client
         .create_monitor("btcusdt", "1h", &["bullish-flag"])
@@ -534,7 +413,7 @@ async fn evaluation_creates_one_alert_per_detection() {
 #[tokio::test]
 async fn evaluation_survives_a_restart_without_duplicate_alerts() {
     let (url, _fake) = start_fake("double-top").await;
-    let mut client = Client::new("restart", &url).await;
+    let mut client = Client::new("monitors-restart", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let id = client
         .create_monitor("btcusdt", "15m", &["double-top"])
@@ -547,7 +426,7 @@ async fn evaluation_survives_a_restart_without_duplicate_alerts() {
 
     // A fresh process: new pool and empty market cache, same database. The
     // monitor's progress was stored, so nothing is due.
-    let config = config(&client.dir, &url);
+    let config = common::config(&client.dir, &[("BINANCE_REST_URL", url.as_str())]);
     let pool = db::connect(&config.database_url).await.unwrap();
     let market = MarketData::new(config.binance_rest_url.clone(), false).unwrap();
     let report = monitoring::run_once(&pool, &market).await.unwrap();
@@ -565,7 +444,7 @@ async fn evaluation_survives_a_restart_without_duplicate_alerts() {
 async fn binance_outage_is_recorded_and_retried() {
     let (url, fake) = start_fake("bullish-flag").await;
     fake.down.store(true, Ordering::SeqCst);
-    let mut client = Client::new("outage", &url).await;
+    let mut client = Client::new("monitors-outage", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let id = client
         .create_monitor("btcusdt", "1h", &["bullish-flag"])
@@ -597,7 +476,7 @@ async fn binance_outage_is_recorded_and_retried() {
 #[tokio::test]
 async fn developing_alerts_are_upgraded_not_duplicated() {
     let (url, _fake) = start_fake("bullish-flag").await;
-    let mut client = Client::new("upgrade", &url).await;
+    let mut client = Client::new("monitors-upgrade", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let id = client
         .create_monitor("btcusdt", "1h", &["double-top"])
@@ -689,7 +568,7 @@ async fn developing_alerts_are_upgraded_not_duplicated() {
 #[tokio::test]
 async fn alert_text_is_escaped() {
     let (url, _fake) = start_fake("bullish-flag").await;
-    let mut client = Client::new("escape", &url).await;
+    let mut client = Client::new("monitors-escape", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let id = client
         .create_monitor("btcusdt", "1h", &["double-top"])
@@ -721,7 +600,7 @@ async fn alert_text_is_escaped() {
 #[tokio::test]
 async fn background_monitoring_stops_on_shutdown() {
     let (url, _fake) = start_fake("bullish-flag").await;
-    let client = Client::new("shutdown", &url).await;
+    let client = Client::new("monitors-shutdown", &[("BINANCE_REST_URL", url.as_str())]).await;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(monitoring::run(
         client.db().clone(),

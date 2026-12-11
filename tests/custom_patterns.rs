@@ -2,30 +2,28 @@
 //! evaluation against a local Binance stand-in, deduplicated alerts and
 //! the recent-matches preview. No test talks to the real Binance API.
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
-use axum::http::{Request, StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response as AxumResponse};
 use axum::routing::get;
-use chartmind::config::Config;
 use chartmind::market::{Interval, MarketData, now_millis};
 use chartmind::models::custom_pattern::{self, MAX_PER_USER};
 use chartmind::monitoring;
 use chartmind::patterns::Candle;
 use chartmind::patterns::conditions::{Combine, Condition};
-use chartmind::{AppState, db, routes};
 use sqlx::SqlitePool;
 use tokio::net::TcpListener;
-use tower::ServiceExt;
 use url::Url;
 
-const PASSWORD: &str = "correct horse battery";
+use common::{Client, Response};
+
 const CANDLES: usize = 40;
 
 /// Quiet candles, then a falling candle and a bullish engulfing candle as
@@ -94,127 +92,12 @@ async fn start_fake() -> (Url, FakeBinance) {
 
 // ---------------------------------------------------------------------------
 
-struct Response {
-    status: StatusCode,
-    location: Option<String>,
-    body: String,
+trait CustomClient {
+    async fn submit(&mut self, uri: &str, form: &str) -> Response;
+    async fn create(&mut self, form: &str) -> i64;
 }
 
-struct Client {
-    app: Router,
-    state: AppState,
-    dir: PathBuf,
-    cookies: BTreeMap<String, String>,
-}
-
-fn config(dir: &Path, rest: &Url) -> Config {
-    let database_url = format!("sqlite://{}", dir.join("test.db").display());
-    Config::from_lookup(|key| match key {
-        "APP_HOST" => Some("127.0.0.1".into()),
-        "APP_PORT" => Some("3000".into()),
-        "DATABASE_URL" => Some(database_url.clone()),
-        "UPLOAD_DIR" => Some(dir.join("uploads").display().to_string()),
-        "BINANCE_REST_URL" => Some(rest.to_string()),
-        "BINANCE_LIVE_UPDATES" => Some("false".into()),
-        _ => None,
-    })
-    .unwrap()
-}
-
-impl Client {
-    async fn new(name: &str, rest: &Url) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("chartmind-custom-{}-{name}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        let config = config(&dir, rest);
-        let pool = db::connect(&config.database_url).await.unwrap();
-        let state = AppState::new(pool, config).unwrap();
-        let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
-        Client {
-            app: routes::router(state.clone(), &static_dir),
-            state,
-            dir,
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    fn other_session(&self) -> Client {
-        Client {
-            app: self.app.clone(),
-            state: self.state.clone(),
-            dir: self.dir.clone(),
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    fn db(&self) -> &SqlitePool {
-        &self.state.db
-    }
-
-    async fn send(&mut self, mut request: Request<Body>) -> Response {
-        if !self.cookies.is_empty() {
-            let cookie = self
-                .cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ");
-            request
-                .headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
-        }
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        for cookie in response.headers().get_all(header::SET_COOKIE) {
-            let cookie = cookie.to_str().unwrap();
-            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
-            self.cookies.insert(name.to_owned(), value.to_owned());
-        }
-        let location = response
-            .headers()
-            .get(header::LOCATION)
-            .map(|v| v.to_str().unwrap().to_owned());
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        Response {
-            status,
-            location,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        }
-    }
-
-    async fn get(&mut self, uri: &str) -> Response {
-        self.send(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-    }
-
-    async fn csrf(&mut self, uri: &str) -> String {
-        let page = self.get(uri).await;
-        let marker = r#"name="csrf_token" value=""#;
-        let start = page.body.find(marker).expect("page has a CSRF field") + marker.len();
-        page.body[start..start + 64].to_owned()
-    }
-
-    async fn post(&mut self, uri: &str, body: &str) -> Response {
-        self.send(
-            Request::post(uri)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body.to_owned()))
-                .unwrap(),
-        )
-        .await
-    }
-
-    async fn register(&mut self, email: &str) {
-        let token = self.csrf("/register").await;
-        let body = format!(
-            "email={email}&password={pw}&password_confirm={pw}&csrf_token={token}",
-            email = email.replace('@', "%40"),
-            pw = PASSWORD.replace(' ', "+"),
-        );
-        let res = self.post("/register", &body).await;
-        assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
-    }
-
+impl CustomClient for Client {
     /// Submits the definition form (`form` is already URL-encoded, without
     /// the CSRF token) to `uri`.
     async fn submit(&mut self, uri: &str, form: &str) -> Response {
@@ -235,10 +118,6 @@ impl Client {
             .parse()
             .unwrap()
     }
-
-    async fn cleanup(self) {
-        let _ = tokio::fs::remove_dir_all(self.dir).await;
-    }
 }
 
 const ENGULFING: &str =
@@ -254,7 +133,7 @@ async fn alert_count(db: &SqlitePool) -> i64 {
 #[tokio::test]
 async fn custom_pattern_pages_require_login() {
     let (url, _fake) = start_fake().await;
-    let mut client = Client::new("login", &url).await;
+    let mut client = Client::new("custom-login", &[("BINANCE_REST_URL", url.as_str())]).await;
     for uri in ["/custom-patterns", "/custom-patterns/1"] {
         let res = client.get(uri).await;
         assert_eq!(res.status, StatusCode::SEE_OTHER, "{uri}");
@@ -266,7 +145,7 @@ async fn custom_pattern_pages_require_login() {
 #[tokio::test]
 async fn users_create_edit_pause_and_delete_custom_patterns() {
     let (url, _fake) = start_fake().await;
-    let mut client = Client::new("crud", &url).await;
+    let mut client = Client::new("custom-crud", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
 
     let dashboard = client.get("/dashboard").await;
@@ -392,7 +271,7 @@ async fn users_create_edit_pause_and_delete_custom_patterns() {
 #[tokio::test]
 async fn invalid_custom_pattern_forms_are_rejected() {
     let (url, _fake) = start_fake().await;
-    let mut client = Client::new("invalid", &url).await;
+    let mut client = Client::new("custom-invalid", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let long = "x".repeat(81);
     let cases = [
@@ -448,7 +327,7 @@ async fn invalid_custom_pattern_forms_are_rejected() {
 #[tokio::test]
 async fn each_user_has_a_limited_number_of_custom_patterns() {
     let (url, _fake) = start_fake().await;
-    let mut client = Client::new("limit", &url).await;
+    let mut client = Client::new("custom-limit", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     for _ in 0..MAX_PER_USER {
         client.create(ENGULFING).await;
@@ -462,7 +341,7 @@ async fn each_user_has_a_limited_number_of_custom_patterns() {
 #[tokio::test]
 async fn custom_patterns_and_their_alerts_are_private() {
     let (url, _fake) = start_fake().await;
-    let mut owner = Client::new("private", &url).await;
+    let mut owner = Client::new("custom-private", &[("BINANCE_REST_URL", url.as_str())]).await;
     owner.register("owner@example.com").await;
     let id = owner.create(ENGULFING).await;
     monitoring::run_once(owner.db(), &owner.state.market)
@@ -510,7 +389,7 @@ async fn custom_patterns_and_their_alerts_are_private() {
 #[tokio::test]
 async fn evaluation_alerts_once_per_matching_candle() {
     let (url, _fake) = start_fake().await;
-    let mut client = Client::new("evaluate", &url).await;
+    let mut client = Client::new("custom-evaluate", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let id = client.create(ENGULFING).await;
     let quiet = client
@@ -542,7 +421,7 @@ async fn evaluation_alerts_once_per_matching_candle() {
     custom_pattern::set_active(client.db(), id, 1, true)
         .await
         .unwrap();
-    let config = config(&client.dir, &url);
+    let config = common::config(&client.dir, &[("BINANCE_REST_URL", url.as_str())]);
     let market = MarketData::new(config.binance_rest_url.clone(), false).unwrap();
     let repeat = monitoring::run_once(client.db(), &market).await.unwrap();
     assert_eq!(
@@ -575,7 +454,7 @@ async fn evaluation_alerts_once_per_matching_candle() {
 #[tokio::test]
 async fn the_preview_shows_recent_matches_or_explains_an_outage() {
     let (url, fake) = start_fake().await;
-    let mut client = Client::new("preview", &url).await;
+    let mut client = Client::new("custom-preview", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let id = client.create(ENGULFING).await;
     let page = client.get(&format!("/custom-patterns/{id}")).await;
@@ -587,7 +466,7 @@ async fn the_preview_shows_recent_matches_or_explains_an_outage() {
     assert_eq!(alert_count(client.db()).await, 0, "previews never alert");
 
     fake.down.store(true, Ordering::SeqCst);
-    let mut fresh = Client::new("preview-down", &url).await;
+    let mut fresh = Client::new("custom-preview-down", &[("BINANCE_REST_URL", url.as_str())]).await;
     fresh.register("trader@example.com").await;
     let id = fresh.create(ENGULFING).await;
     let page = fresh.get(&format!("/custom-patterns/{id}")).await;
@@ -618,7 +497,7 @@ async fn the_preview_shows_recent_matches_or_explains_an_outage() {
 #[tokio::test]
 async fn pattern_names_are_escaped() {
     let (url, _fake) = start_fake().await;
-    let mut client = Client::new("escape", &url).await;
+    let mut client = Client::new("custom-escape", &[("BINANCE_REST_URL", url.as_str())]).await;
     client.register("trader@example.com").await;
     let id = client
         .create(
