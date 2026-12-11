@@ -1,118 +1,27 @@
 //! Pattern scanner pages: CSV uploads, samples, validation and escaping.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+mod common;
 
-use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use chartmind::config::Config;
 use chartmind::patterns::samples;
 use chartmind::services::candle_csv;
-use chartmind::{AppState, db, routes};
-use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
+use common::{Client, Response};
+
 const BOUNDARY: &str = "chartmind-pattern-boundary";
 
-struct Response {
-    status: StatusCode,
-    location: Option<String>,
-    headers: axum::http::HeaderMap,
-    body: String,
+trait ScanClient {
+    async fn scan_with_token(
+        &mut self,
+        token: &str,
+        sample: &str,
+        file: Option<(&str, &[u8])>,
+    ) -> Response;
+    async fn scan(&mut self, sample: &str, file: Option<(&str, &[u8])>) -> Response;
 }
 
-struct Client {
-    app: Router,
-    dir: PathBuf,
-    cookies: BTreeMap<String, String>,
-}
-
-impl Client {
-    async fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("chartmind-patterns-{}-{name}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        let database_url = format!("sqlite://{}", dir.join("test.db").display());
-        let config = Config::from_lookup(|key| match key {
-            "APP_HOST" => Some("127.0.0.1".into()),
-            "APP_PORT" => Some("3000".into()),
-            "DATABASE_URL" => Some(database_url.clone()),
-            "UPLOAD_DIR" => Some(dir.join("uploads").display().to_string()),
-            _ => None,
-        })
-        .unwrap();
-        let pool = db::connect(&config.database_url).await.unwrap();
-        let state = AppState::new(pool, config).unwrap();
-        let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
-        Client {
-            app: routes::router(state, &static_dir),
-            dir,
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    async fn send(&mut self, mut request: Request<Body>) -> Response {
-        if !self.cookies.is_empty() {
-            let cookie = self
-                .cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ");
-            request
-                .headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
-        }
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        for cookie in headers.get_all(header::SET_COOKIE) {
-            let cookie = cookie.to_str().unwrap();
-            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
-            self.cookies.insert(name.to_owned(), value.to_owned());
-        }
-        let location = headers
-            .get(header::LOCATION)
-            .map(|v| v.to_str().unwrap().to_owned());
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        Response {
-            status,
-            location,
-            headers,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        }
-    }
-
-    async fn get(&mut self, uri: &str) -> Response {
-        self.send(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-    }
-
-    async fn csrf(&mut self, uri: &str) -> String {
-        let page = self.get(uri).await;
-        let marker = r#"name="csrf_token" value=""#;
-        let start = page.body.find(marker).expect("page has a CSRF field") + marker.len();
-        page.body[start..start + 64].to_owned()
-    }
-
-    async fn register(&mut self) {
-        let token = self.csrf("/register").await;
-        let body = format!(
-            "email=trader%40example.com&password={pw}&password_confirm={pw}&csrf_token={token}",
-            pw = PASSWORD.replace(' ', "+"),
-        );
-        let res = self
-            .send(
-                Request::post("/register")
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
-    }
-
+impl ScanClient for Client {
     /// Posts the scanner form. `file` is `(file name, contents)`.
     async fn scan_with_token(
         &mut self,
@@ -156,10 +65,6 @@ impl Client {
         let token = self.csrf("/patterns").await;
         self.scan_with_token(&token, sample, file).await
     }
-
-    async fn cleanup(self) {
-        let _ = tokio::fs::remove_dir_all(self.dir).await;
-    }
 }
 
 fn sample_csv(slug: &str) -> String {
@@ -169,7 +74,7 @@ fn sample_csv(slug: &str) -> String {
 
 #[tokio::test]
 async fn scanner_requires_sign_in() {
-    let mut client = Client::new("signin").await;
+    let mut client = Client::new("patterns-signin", &[]).await;
     let res = client.get("/patterns").await;
     assert_eq!(res.status, StatusCode::SEE_OTHER);
     assert_eq!(res.location.as_deref(), Some("/login"));
@@ -180,8 +85,8 @@ async fn scanner_requires_sign_in() {
 
 #[tokio::test]
 async fn form_lists_patterns_samples_and_format() {
-    let mut client = Client::new("form").await;
-    client.register().await;
+    let mut client = Client::new("patterns-form", &[]).await;
+    client.register("trader@example.com").await;
     let res = client.get("/patterns").await;
     assert_eq!(res.status, StatusCode::OK);
     for name in [
@@ -212,8 +117,8 @@ async fn form_lists_patterns_samples_and_format() {
 
 #[tokio::test]
 async fn scanning_a_sample_shows_the_confirmed_pattern() {
-    let mut client = Client::new("sample").await;
-    client.register().await;
+    let mut client = Client::new("patterns-sample", &[]).await;
+    client.register("trader@example.com").await;
     let res = client.scan("head-and-shoulders", None).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
     let body = &res.body;
@@ -234,8 +139,8 @@ async fn scanning_a_sample_shows_the_confirmed_pattern() {
 
 #[tokio::test]
 async fn uploaded_csv_is_scanned() {
-    let mut client = Client::new("upload").await;
-    client.register().await;
+    let mut client = Client::new("patterns-upload", &[]).await;
+    client.register("trader@example.com").await;
     let csv = sample_csv("ascending-triangle");
     // A file takes priority over the sample field.
     let res = client
@@ -251,8 +156,8 @@ async fn uploaded_csv_is_scanned() {
 
 #[tokio::test]
 async fn invalid_csv_is_explained() {
-    let mut client = Client::new("invalid").await;
-    client.register().await;
+    let mut client = Client::new("patterns-invalid", &[]).await;
+    client.register("trader@example.com").await;
 
     let mut csv = sample_csv("double-top");
     csv.push_str("2026-01-03 00:00,100,99,98,99.5\n");
@@ -286,8 +191,8 @@ async fn invalid_csv_is_explained() {
 
 #[tokio::test]
 async fn oversized_csv_is_rejected() {
-    let mut client = Client::new("oversized").await;
-    client.register().await;
+    let mut client = Client::new("patterns-oversized", &[]).await;
+    client.register("trader@example.com").await;
     let big = "10,12,9,11\n".repeat(60_000);
     let res = client.scan("", Some(("big.csv", big.as_bytes()))).await;
     assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
@@ -297,8 +202,8 @@ async fn oversized_csv_is_rejected() {
 
 #[tokio::test]
 async fn scan_needs_a_valid_csrf_token() {
-    let mut client = Client::new("csrf").await;
-    client.register().await;
+    let mut client = Client::new("patterns-csrf", &[]).await;
+    client.register("trader@example.com").await;
     let res = client
         .scan_with_token(&"0".repeat(64), "double-top", None)
         .await;
@@ -308,8 +213,8 @@ async fn scan_needs_a_valid_csrf_token() {
 
 #[tokio::test]
 async fn file_names_and_time_labels_are_escaped() {
-    let mut client = Client::new("escape").await;
-    client.register().await;
+    let mut client = Client::new("patterns-escape", &[]).await;
+    client.register("trader@example.com").await;
     let sample = samples::find("double-top").unwrap();
     let times: Vec<String> = (0..sample.candles().len())
         .map(|i| format!("<b>t{i}</b>"))
@@ -334,8 +239,8 @@ async fn file_names_and_time_labels_are_escaped() {
 
 #[tokio::test]
 async fn data_without_patterns_says_so() {
-    let mut client = Client::new("none").await;
-    client.register().await;
+    let mut client = Client::new("patterns-none", &[]).await;
+    client.register("trader@example.com").await;
     let csv = "10,10,10,10\n".repeat(50);
     let res = client.scan("", Some(("flat.csv", csv.as_bytes()))).await;
     assert_eq!(res.status, StatusCode::OK);
@@ -346,8 +251,8 @@ async fn data_without_patterns_says_so() {
 
 #[tokio::test]
 async fn samples_download_as_csv() {
-    let mut client = Client::new("download").await;
-    client.register().await;
+    let mut client = Client::new("patterns-download", &[]).await;
+    client.register("trader@example.com").await;
     let res = client.get("/patterns/samples/bullish-flag.csv").await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(

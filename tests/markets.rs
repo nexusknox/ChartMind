@@ -2,28 +2,25 @@
 //! market pages, all against local stand-ins for Binance. No test talks to
 //! the real Binance API.
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response as AxumResponse};
 use axum::routing::get;
-use chartmind::config::Config;
 use chartmind::market::{Interval, MarketData, MarketError, Symbol, now_millis};
-use chartmind::{AppState, db, routes};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
-use tower::ServiceExt;
 use url::Url;
 
-const PASSWORD: &str = "correct horse battery";
+use common::Client;
 
 // ---------------------------------------------------------------------------
 // A stand-in for Binance's REST API.
@@ -385,112 +382,10 @@ async fn stream_subscribes_updates_candles_and_reconnects() {
 // ---------------------------------------------------------------------------
 // Page tests.
 
-struct Response {
-    status: StatusCode,
-    location: Option<String>,
-    headers: HeaderMap,
-    body: String,
-}
-
-struct Client {
-    app: Router,
-    dir: PathBuf,
-    cookies: BTreeMap<String, String>,
-}
-
-impl Client {
-    async fn new(name: &str, rest_url: &Url) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("chartmind-markets-{}-{name}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        let database_url = format!("sqlite://{}", dir.join("test.db").display());
-        let rest = rest_url.to_string();
-        let config = Config::from_lookup(|key| match key {
-            "APP_HOST" => Some("127.0.0.1".into()),
-            "APP_PORT" => Some("3000".into()),
-            "DATABASE_URL" => Some(database_url.clone()),
-            "UPLOAD_DIR" => Some(dir.join("uploads").display().to_string()),
-            "BINANCE_REST_URL" => Some(rest.clone()),
-            "BINANCE_LIVE_UPDATES" => Some("false".into()),
-            _ => None,
-        })
-        .unwrap();
-        let pool = db::connect(&config.database_url).await.unwrap();
-        let state = AppState::new(pool, config).unwrap();
-        let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
-        Client {
-            app: routes::router(state, &static_dir),
-            dir,
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    async fn send(&mut self, mut request: Request<Body>) -> Response {
-        if !self.cookies.is_empty() {
-            let cookie = self
-                .cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ");
-            request
-                .headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
-        }
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        for cookie in headers.get_all(header::SET_COOKIE) {
-            let cookie = cookie.to_str().unwrap();
-            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
-            self.cookies.insert(name.to_owned(), value.to_owned());
-        }
-        let location = headers
-            .get(header::LOCATION)
-            .map(|v| v.to_str().unwrap().to_owned());
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        Response {
-            status,
-            location,
-            headers,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        }
-    }
-
-    async fn get(&mut self, uri: &str) -> Response {
-        self.send(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-    }
-
-    async fn register(&mut self) {
-        let page = self.get("/register").await;
-        let marker = r#"name="csrf_token" value=""#;
-        let start = page.body.find(marker).unwrap() + marker.len();
-        let token = page.body[start..start + 64].to_owned();
-        let body = format!(
-            "email=trader%40example.com&password={pw}&password_confirm={pw}&csrf_token={token}",
-            pw = PASSWORD.replace(' ', "+"),
-        );
-        let res = self
-            .send(
-                Request::post("/register")
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
-    }
-
-    async fn cleanup(self) {
-        let _ = tokio::fs::remove_dir_all(self.dir).await;
-    }
-}
-
 #[tokio::test]
 async fn market_pages_require_login() {
     let (url, fake) = start_fake_rest().await;
-    let mut client = Client::new("login", &url).await;
+    let mut client = Client::new("markets-login", &[("BINANCE_REST_URL", url.as_str())]).await;
     for uri in [
         "/markets",
         "/markets/btcusdt",
@@ -508,8 +403,8 @@ async fn market_pages_require_login() {
 #[tokio::test]
 async fn markets_index_and_pair_page_show_binance_data() {
     let (url, _fake) = start_fake_rest().await;
-    let mut client = Client::new("pages", &url).await;
-    client.register().await;
+    let mut client = Client::new("markets-pages", &[("BINANCE_REST_URL", url.as_str())]).await;
+    client.register("trader@example.com").await;
 
     let index = client.get("/markets").await;
     assert_eq!(index.status, StatusCode::OK);
@@ -560,8 +455,8 @@ async fn markets_index_and_pair_page_show_binance_data() {
 #[tokio::test]
 async fn unsupported_pairs_and_intervals_never_reach_binance() {
     let (url, fake) = start_fake_rest().await;
-    let mut client = Client::new("validation", &url).await;
-    client.register().await;
+    let mut client = Client::new("markets-validation", &[("BINANCE_REST_URL", url.as_str())]).await;
+    client.register("trader@example.com").await;
     for uri in [
         "/markets/dogeusdt",
         "/markets/BTC%2FUSDT",
@@ -582,8 +477,8 @@ async fn unsupported_pairs_and_intervals_never_reach_binance() {
 async fn binance_outage_shows_a_friendly_message() {
     let (url, fake) = start_fake_rest().await;
     *fake.mode.lock().unwrap() = Mode::Down;
-    let mut client = Client::new("outage", &url).await;
-    client.register().await;
+    let mut client = Client::new("markets-outage", &[("BINANCE_REST_URL", url.as_str())]).await;
+    client.register("trader@example.com").await;
 
     let page = client.get("/markets/solusdt").await;
     assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE);
