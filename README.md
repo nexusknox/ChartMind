@@ -10,8 +10,9 @@ and never places trades.
 > **Status:** early development. User accounts, chart uploads, AI chart
 > analysis with annotations drawn on the chart, follow-up conversations
 > about each chart, a rule-based pattern scanner for OHLC candle data, live
-> Binance market data and automated pattern monitoring are in place; custom
-> patterns and in-app notifications are added in later stages.
+> Binance market data, automated pattern monitoring and custom patterns built
+> from predefined conditions are in place; in-app notifications are added in
+> a later stage.
 
 ## Quick start
 
@@ -65,6 +66,12 @@ for each step follow below.
    appear under *Recent alerts* and on the monitor's page, with when they
    were detected. Open a monitor to change its patterns, pause or resume it,
    or delete it.
+9. **Build your own patterns:** open *Custom patterns*, name the pattern,
+   pick a pair and timeframe, tick one or more conditions (for example
+   *price breaks above the previous swing high* and *a bullish engulfing
+   candle appears*) and choose whether all of them must happen on the same
+   candle (AND) or any one is enough (OR). The pattern's page shows where it
+   matched on recent candles, and alerts appear there as new candles match.
 
 Without an OpenAI key the upload button reads *Upload* and charts are stored
 without analysis. Add the key and restart, then use *Analyse chart* on the
@@ -351,6 +358,43 @@ Alerts describe price action that matched explicit rules. They are not
 trading signals, and ChartMind never places trades. The monitoring code is in
 `src/monitoring.rs`; storage is in `src/models/monitor.rs`.
 
+## Custom patterns
+
+A custom pattern combines a few predefined conditions and watches one pair
+and timeframe. There is no scripting language: you pick conditions from a
+list and choose **all** (AND: every condition on the same candle) or **any**
+(OR: at least one). Each user can keep up to 20 custom patterns.
+
+| Condition | Happens on a candle when |
+|---|---|
+| Price breaks above the previous swing high | it closes above the most recent confirmed swing high, after the previous candle closed at or below it |
+| Price breaks below support (the previous swing low) | it closes below the most recent confirmed swing low, after the previous candle closed at or above it |
+| A higher high forms after a higher low | the last swing low is above the one before it, and this is the first candle since then whose high goes above the swing high between them |
+| A bullish / bearish engulfing candle appears | its body is opposite in colour to the previous candle's and fully covers it |
+| Price returns to a moving average | its high-low range touches the simple moving average of 20, 50, 100 or 200 closes, after the previous candle stayed entirely above or below it |
+
+- **Every condition is an event on one closed candle**, judged only from that
+  candle and earlier ones. Swing points are the pattern engine's (a high or
+  low that stands out from 3 candles on each side), so a swing counts only
+  once 3 later candles have confirmed it, as on a live chart.
+- **Contradictions are refused:** with *all*, pairs that can never happen on
+  the same candle (bullish and bearish engulfing; breaking above the swing
+  high and below the swing low) are rejected with an explanation.
+- **Evaluation** runs in the same background pass as market monitors and
+  uses the same candles. Each newly closed candle is checked once. A new (or
+  edited, or resumed) pattern starts with the next closed candle; after an
+  outage it catches up on at most the last 5 candles.
+- **No repeated alerts:** an alert is stored once per pattern and candle, so
+  re-checking a candle (after a restart, for example) never alerts again.
+- **Preview:** the pattern's page lists where it matched on the market's
+  recent closed candles (up to 500), so you can see how often the definition
+  fires before relying on it. The preview never creates alerts.
+- **Privacy:** custom patterns and their alerts are only visible to the user
+  who created them.
+
+The conditions are in `src/patterns/conditions.rs` (plain computation, no
+I/O); storage is in `src/models/custom_pattern.rs`.
+
 ## Tests
 
 ```sh
@@ -360,7 +404,8 @@ cargo test
 The tests never call the real OpenAI or Binance APIs; small local servers
 stand in for them, including a WebSocket server that hangs up to test
 reconnection. Monitoring is tested end to end against a stand-in that serves
-a built-in sample's candles. The pattern engine is tested with hand-built candle series for each
+a built-in sample's candles, and custom patterns against a stand-in whose
+newest candle is a bullish engulfing candle. The pattern engine is tested with hand-built candle series for each
 pattern, near-misses that must not match, invalid candles, flat data and a
 5,000-candle random walk.
 
@@ -375,11 +420,13 @@ src/
   error.rs    handler error type and HTML error page
   auth.rs     session cookies, signed-in user extractors, CSRF protection
   models/     database records and queries (users, sessions, charts,
-              monitors and alerts)
+              monitors, custom patterns and alerts)
   patterns/   deterministic pattern engine: candle validation, swing
-              points, pattern rules, scoring, built-in samples
+              points, pattern rules, scoring, built-in samples, and the
+              custom pattern conditions
   market/     Binance market data: REST client, WebSocket stream, cache
-  monitoring.rs  background evaluation of market monitors and alerts
+  monitoring.rs  background evaluation of market monitors, custom patterns
+                 and alerts
   services/   business logic (passwords, uploads, analysis, annotation
               positions, conversations, OpenAI client, candle CSV parsing)
   routes/     URL routing and middleware
