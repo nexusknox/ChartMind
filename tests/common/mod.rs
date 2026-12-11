@@ -22,6 +22,10 @@ pub struct Response {
     pub location: Option<String>,
     pub headers: HeaderMap,
     pub set_cookies: Vec<String>,
+    pub content_type: Option<String>,
+    /// The raw body, for binary responses such as images.
+    pub bytes: Vec<u8>,
+    /// The body as text (lossy for binary responses).
     pub body: String,
 }
 
@@ -123,13 +127,21 @@ impl Client {
         let location = headers
             .get(header::LOCATION)
             .map(|v| v.to_str().unwrap().to_owned());
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
         Response {
             status,
             location,
             headers,
             set_cookies,
+            content_type,
             body: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes,
         }
     }
 

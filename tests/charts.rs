@@ -1,23 +1,22 @@
 //! Chart uploads and AI analysis through the full router. OpenAI is
 //! replaced by a small local server, so no real API calls are made.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
-use chartmind::config::Config;
-use chartmind::{AppState, db, routes};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
-use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
+use common::{Client, Response};
+
 const API_KEY: &str = "sk-test-secret-key";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR fake png body";
 const BOUNDARY: &str = "chartmind-test-boundary";
@@ -143,106 +142,26 @@ fn analysis_reply() -> Value {
 // ---------------------------------------------------------------------------
 // Test client
 
-struct Response {
-    status: StatusCode,
-    location: Option<String>,
-    content_type: Option<String>,
-    bytes: Vec<u8>,
-    body: String,
+/// A fresh app. `openai_url` of `None` means no API key is configured.
+async fn new_client(name: &str, openai_url: Option<String>) -> Client {
+    let mut settings = vec![("MAX_UPLOAD_SIZE_MB", "1")];
+    if let Some(url) = &openai_url {
+        settings.push(("OPENAI_API_KEY", API_KEY));
+        settings.push(("OPENAI_BASE_URL", url.as_str()));
+    }
+    Client::new(&format!("charts-{name}"), &settings).await
 }
 
-struct Client {
-    app: Router,
-    db: SqlitePool,
-    dir: PathBuf,
-    cookies: BTreeMap<String, String>,
+trait ChartClient {
+    async fn post_form(&mut self, uri: &str, body: String) -> Response;
+    async fn upload_with_token(&mut self, token: &str, file_name: &str, bytes: &[u8]) -> Response;
+    async fn upload(&mut self, file_name: &str, bytes: &[u8]) -> Response;
+    async fn analyze(&mut self, chart_id: i64) -> Response;
+    async fn chart_count(&self) -> i64;
+    async fn stored_files(&self) -> Vec<String>;
 }
 
-impl Client {
-    /// A fresh app. `openai_url` of `None` means no API key is configured.
-    async fn new(name: &str, openai_url: Option<String>) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("chartmind-charts-{}-{name}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        let database_url = format!("sqlite://{}", dir.join("test.db").display());
-        let upload_dir = dir.join("uploads").display().to_string();
-        let config = Config::from_lookup(|key| match key {
-            "APP_HOST" => Some("127.0.0.1".into()),
-            "APP_PORT" => Some("3000".into()),
-            "DATABASE_URL" => Some(database_url.clone()),
-            "UPLOAD_DIR" => Some(upload_dir.clone()),
-            "MAX_UPLOAD_SIZE_MB" => Some("1".into()),
-            "OPENAI_API_KEY" => openai_url.as_ref().map(|_| API_KEY.into()),
-            "OPENAI_BASE_URL" => openai_url.clone(),
-            _ => None,
-        })
-        .unwrap();
-        let db = db::connect(&config.database_url).await.unwrap();
-        let state = AppState::new(db.clone(), config).unwrap();
-        let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
-        Client {
-            app: routes::router(state, &static_dir),
-            db,
-            dir,
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    /// A second browser (no cookies) using the same app and database.
-    fn other_browser(&self) -> Client {
-        Client {
-            app: self.app.clone(),
-            db: self.db.clone(),
-            dir: self.dir.clone(),
-            cookies: BTreeMap::new(),
-        }
-    }
-
-    async fn send(&mut self, mut request: Request<Body>) -> Response {
-        if !self.cookies.is_empty() {
-            let cookie = self
-                .cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; ");
-            request
-                .headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
-        }
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let header_value = |name| {
-            response
-                .headers()
-                .get(name)
-                .map(|v: &header::HeaderValue| v.to_str().unwrap().to_owned())
-        };
-        let location = header_value(header::LOCATION);
-        let content_type = header_value(header::CONTENT_TYPE);
-        for cookie in response.headers().get_all(header::SET_COOKIE) {
-            let cookie = cookie.to_str().unwrap();
-            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
-            self.cookies.insert(name.to_owned(), value.to_owned());
-        }
-        let bytes = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec();
-        Response {
-            status,
-            location,
-            content_type,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-            bytes,
-        }
-    }
-
-    async fn get(&mut self, uri: &str) -> Response {
-        self.send(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-    }
-
+impl ChartClient for Client {
     async fn post_form(&mut self, uri: &str, body: String) -> Response {
         self.send(
             Request::post(uri)
@@ -251,24 +170,6 @@ impl Client {
                 .unwrap(),
         )
         .await
-    }
-
-    async fn csrf(&mut self, uri: &str) -> String {
-        let page = self.get(uri).await;
-        let marker = r#"name="csrf_token" value=""#;
-        let start = page.body.find(marker).expect("page has a CSRF field") + marker.len();
-        page.body[start..start + 64].to_owned()
-    }
-
-    async fn register(&mut self, email: &str) {
-        let token = self.csrf("/register").await;
-        let body = format!(
-            "email={}&password={pw}&password_confirm={pw}&csrf_token={token}",
-            email.replace('@', "%40"),
-            pw = PASSWORD.replace(' ', "+"),
-        );
-        let res = self.post_form("/register", body).await;
-        assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
     }
 
     async fn upload_with_token(&mut self, token: &str, file_name: &str, bytes: &[u8]) -> Response {
@@ -315,7 +216,7 @@ impl Client {
 
     async fn chart_count(&self) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM charts")
-            .fetch_one(&self.db)
+            .fetch_one(self.db())
             .await
             .unwrap()
     }
@@ -329,11 +230,6 @@ impl Client {
         }
         names
     }
-
-    async fn cleanup(self) {
-        self.db.close().await;
-        let _ = tokio::fs::remove_dir_all(self.dir).await;
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -341,7 +237,7 @@ impl Client {
 
 #[tokio::test]
 async fn chart_pages_require_login() {
-    let mut client = Client::new("login", None).await;
+    let mut client = new_client("login", None).await;
     for uri in ["/charts", "/charts/new", "/charts/1", "/charts/1/image"] {
         let res = client.get(uri).await;
         assert_eq!(res.status, StatusCode::SEE_OTHER, "{uri}");
@@ -355,7 +251,7 @@ async fn upload_is_analysed_stored_and_displayed() {
     let mock = MockOpenAi::default();
     let url = mock.start().await;
     mock.reply_analysis(analysis_reply());
-    let mut client = Client::new("flow", Some(url)).await;
+    let mut client = new_client("flow", Some(url)).await;
     client.register("owner@example.com").await;
 
     let res = client.upload("btc 1h.png", PNG).await;
@@ -414,14 +310,14 @@ async fn users_cannot_see_each_others_charts() {
     let mock = MockOpenAi::default();
     let url = mock.start().await;
     mock.reply_analysis(analysis_reply());
-    let mut owner = Client::new("owner", Some(url)).await;
+    let mut owner = new_client("owner", Some(url)).await;
     owner.register("owner@example.com").await;
     assert_eq!(
         owner.upload("mine.png", PNG).await.status,
         StatusCode::SEE_OTHER
     );
 
-    let mut other = owner.other_browser();
+    let mut other = owner.other_session();
     other.register("other@example.com").await;
     assert_eq!(other.get("/charts/1").await.status, StatusCode::NOT_FOUND);
     assert_eq!(
@@ -444,7 +340,7 @@ async fn users_cannot_see_each_others_charts() {
 async fn rejects_invalid_uploads_without_storing_them() {
     let mock = MockOpenAi::default();
     let url = mock.start().await;
-    let mut client = Client::new("invalid", Some(url)).await;
+    let mut client = new_client("invalid", Some(url)).await;
     client.register("owner@example.com").await;
 
     let res = client
@@ -483,7 +379,7 @@ async fn failed_analysis_is_shown_and_can_be_retried() {
     // Both attempts (first try and one retry) fail.
     mock.reply(503, json!({"error": {"code": null}}), Some("0"));
     mock.reply(503, json!({"error": {"code": null}}), Some("0"));
-    let mut client = Client::new("retry", Some(url)).await;
+    let mut client = new_client("retry", Some(url)).await;
     client.register("owner@example.com").await;
 
     assert_eq!(
@@ -521,7 +417,7 @@ async fn rate_limits_are_retried_but_quota_errors_are_not() {
         Some("0"),
     );
     mock.reply_analysis(analysis_reply());
-    let mut client = Client::new("ratelimit", Some(url)).await;
+    let mut client = new_client("ratelimit", Some(url)).await;
     client.register("owner@example.com").await;
 
     client.upload("a.png", PNG).await;
@@ -548,7 +444,7 @@ async fn invalid_ai_replies_are_not_saved() {
     extra["trade_signal"] = json!("buy");
     mock.reply_analysis(extra);
     mock.reply(200, completion("I think it goes up"), None);
-    let mut client = Client::new("badreply", Some(url)).await;
+    let mut client = new_client("badreply", Some(url)).await;
     client.register("owner@example.com").await;
 
     client.upload("a.png", PNG).await;
@@ -559,7 +455,7 @@ async fn invalid_ai_replies_are_not_saved() {
     }
     let saved: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM chart_analyses WHERE result_json IS NOT NULL")
-            .fetch_one(&client.db)
+            .fetch_one(client.db())
             .await
             .unwrap();
     assert_eq!(saved, 0);
@@ -573,7 +469,7 @@ async fn ai_text_is_html_escaped() {
     let mut reply = analysis_reply();
     reply["summary"] = json!("<script>alert(1)</script>");
     mock.reply_analysis(reply);
-    let mut client = Client::new("escape", Some(url)).await;
+    let mut client = new_client("escape", Some(url)).await;
     client.register("owner@example.com").await;
 
     client.upload("<b>x</b>.png", PNG).await;
@@ -587,7 +483,7 @@ async fn ai_text_is_html_escaped() {
 
 #[tokio::test]
 async fn uploads_work_without_an_api_key() {
-    let mut client = Client::new("nokey", None).await;
+    let mut client = new_client("nokey", None).await;
     client.register("owner@example.com").await;
 
     let form = client.get("/charts/new").await;
@@ -605,7 +501,13 @@ async fn uploads_work_without_an_api_key() {
 // ---------------------------------------------------------------------------
 // Follow-up conversation
 
-impl Client {
+trait ConversationClient {
+    async fn ask_with_token(&mut self, chart_id: i64, token: &str, question: &str) -> Response;
+    async fn ask(&mut self, chart_id: i64, question: &str) -> Response;
+    async fn message_count(&self) -> i64;
+}
+
+impl ConversationClient for Client {
     async fn ask_with_token(&mut self, chart_id: i64, token: &str, question: &str) -> Response {
         let body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("csrf_token", token)
@@ -622,7 +524,7 @@ impl Client {
 
     async fn message_count(&self) -> i64 {
         sqlx::query_scalar("SELECT COUNT(*) FROM chart_messages")
-            .fetch_one(&self.db)
+            .fetch_one(self.db())
             .await
             .unwrap()
     }
@@ -633,7 +535,7 @@ async fn analysed_chart(name: &str) -> (MockOpenAi, Client) {
     let mock = MockOpenAi::default();
     let url = mock.start().await;
     mock.reply_analysis(analysis_reply());
-    let mut client = Client::new(name, Some(url)).await;
+    let mut client = new_client(name, Some(url)).await;
     client.register("owner@example.com").await;
     assert_eq!(
         client.upload("chart.png", PNG).await.status,
@@ -725,7 +627,7 @@ async fn conversations_are_private_to_the_chart_owner() {
     mock.reply(200, completion("Private answer."), None);
     owner.ask(1, "Private question?").await;
 
-    let mut other = owner.other_browser();
+    let mut other = owner.other_session();
     other.register("other@example.com").await;
     let token = other.csrf("/charts/new").await;
     let res = other.ask_with_token(1, &token, "Let me in?").await;
@@ -769,7 +671,7 @@ async fn questions_need_an_analysed_chart_and_an_api_key() {
     let mock = MockOpenAi::default();
     let url = mock.start().await;
     mock.reply(400, json!({"error": {"code": null}}), None);
-    let mut client = Client::new("chat-unanalysed", Some(url)).await;
+    let mut client = new_client("chat-unanalysed", Some(url)).await;
     client.register("owner@example.com").await;
     client.upload("c.png", PNG).await;
     let page = client.get("/charts/1").await;
@@ -779,7 +681,7 @@ async fn questions_need_an_analysed_chart_and_an_api_key() {
     assert_eq!(mock.requests().len(), 1);
     client.cleanup().await;
 
-    let mut client = Client::new("chat-nokey", None).await;
+    let mut client = new_client("chat-nokey", None).await;
     client.register("owner@example.com").await;
     client.upload("c.png", PNG).await;
     let page = client.get("/charts/1").await;
@@ -837,7 +739,7 @@ async fn long_conversations_send_only_recent_history() {
     let (mock, mut client) = analysed_chart("chat-history").await;
     for i in 0..20 {
         chartmind::models::conversation::add_exchange(
-            &client.db,
+            client.db(),
             1,
             1,
             &format!("question {i}"),
@@ -917,7 +819,7 @@ async fn analysis_positions_are_drawn_on_the_chart() {
     let mock = MockOpenAi::default();
     let url = mock.start().await;
     mock.reply_analysis(annotated_reply());
-    let mut client = Client::new("annotated", Some(url)).await;
+    let mut client = new_client("annotated", Some(url)).await;
     client.register("owner@example.com").await;
     client.upload("chart.png", PNG).await;
 
@@ -979,7 +881,7 @@ async fn untrustworthy_positions_are_not_drawn() {
     // HH/HL points on a sequence the model is unsure of.
     reply["higher_highs_higher_lows"]["confidence"] = json!("low");
     mock.reply_analysis(reply);
-    let mut client = Client::new("unreliable", Some(url)).await;
+    let mut client = new_client("unreliable", Some(url)).await;
     client.register("owner@example.com").await;
     client.upload("chart.png", PNG).await;
 
@@ -1004,7 +906,7 @@ async fn marker_labels_cannot_inject_html() {
     let hostile = r#""><script>alert(1)</script>"#;
     reply["chart_patterns"][0]["label"] = json!(hostile);
     mock.reply_analysis(reply);
-    let mut client = Client::new("annotation-escape", Some(url)).await;
+    let mut client = new_client("annotation-escape", Some(url)).await;
     client.register("owner@example.com").await;
     client.upload("chart.png", PNG).await;
 
@@ -1037,7 +939,7 @@ async fn use_up_ai_requests(db: &SqlitePool) {
 #[tokio::test]
 async fn the_daily_ai_limit_stops_paid_requests() {
     let (mock, mut client) = analysed_chart("ai-limit").await;
-    use_up_ai_requests(&client.db).await;
+    use_up_ai_requests(client.db()).await;
     let before = mock.requests().len();
 
     // Questions are refused without calling OpenAI, keeping the text.
@@ -1060,7 +962,7 @@ async fn the_daily_ai_limit_stops_paid_requests() {
 
     // Requests older than a day no longer count.
     sqlx::query("UPDATE ai_requests SET created_at = created_at - 86400")
-        .execute(&client.db)
+        .execute(client.db())
         .await
         .unwrap();
     mock.reply(200, completion("Because the highs rise."), None);
