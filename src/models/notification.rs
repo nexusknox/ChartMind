@@ -84,6 +84,20 @@ impl Notification {
     }
 }
 
+/// The columns of [`Notification`], joined to the alert it is about. A
+/// macro so each query stays one static string (SQLx requires that).
+macro_rules! select_notifications {
+    () => {
+        "SELECT n.id, n.title, n.body, n.created_at, n.read_at, \
+         ma.monitor_id, ca.custom_pattern_id, \
+         COALESCE(ma.symbol, ca.symbol) AS symbol, \
+         COALESCE(ma.interval, ca.interval) AS interval \
+         FROM notifications n \
+         LEFT JOIN market_alerts ma ON ma.id = n.market_alert_id \
+         LEFT JOIN custom_pattern_alerts ca ON ca.id = n.custom_alert_id "
+    };
+}
+
 /// Which notifications to list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -99,23 +113,24 @@ pub async fn list_for_user(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<Notification>, sqlx::Error> {
-    sqlx::query_as::<_, Notification>(
-        "SELECT n.id, n.title, n.body, n.created_at, n.read_at, \
-         ma.monitor_id, ca.custom_pattern_id, \
-         COALESCE(ma.symbol, ca.symbol) AS symbol, \
-         COALESCE(ma.interval, ca.interval) AS interval \
-         FROM notifications n \
-         LEFT JOIN market_alerts ma ON ma.id = n.market_alert_id \
-         LEFT JOIN custom_pattern_alerts ca ON ca.id = n.custom_alert_id \
-         WHERE n.user_id = ? AND (? OR n.read_at IS NULL) \
-         ORDER BY n.id DESC LIMIT ? OFFSET ?",
-    )
-    .bind(user_id)
-    .bind(filter == Filter::All)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(db)
-    .await
+    // One literal query per filter: written as `read_at IS NULL`, the
+    // unread query can use the partial index of unread notifications.
+    let sql = match filter {
+        Filter::Unread => concat!(
+            select_notifications!(),
+            "WHERE n.user_id = ? AND n.read_at IS NULL ORDER BY n.id DESC LIMIT ? OFFSET ?"
+        ),
+        Filter::All => concat!(
+            select_notifications!(),
+            "WHERE n.user_id = ? ORDER BY n.id DESC LIMIT ? OFFSET ?"
+        ),
+    };
+    sqlx::query_as::<_, Notification>(sql)
+        .bind(user_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await
 }
 
 /// How many notifications [`list_for_user`] can return in total.
@@ -124,13 +139,13 @@ pub async fn count_for_user(
     user_id: i64,
     filter: Filter,
 ) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND (? OR read_at IS NULL)",
-    )
-    .bind(user_id)
-    .bind(filter == Filter::All)
-    .fetch_one(db)
-    .await
+    let sql = match filter {
+        Filter::Unread => {
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND read_at IS NULL"
+        }
+        Filter::All => "SELECT COUNT(*) FROM notifications WHERE user_id = ?",
+    };
+    sqlx::query_scalar(sql).bind(user_id).fetch_one(db).await
 }
 
 pub async fn find_for_user(
@@ -138,16 +153,10 @@ pub async fn find_for_user(
     id: i64,
     user_id: i64,
 ) -> Result<Option<Notification>, sqlx::Error> {
-    sqlx::query_as::<_, Notification>(
-        "SELECT n.id, n.title, n.body, n.created_at, n.read_at, \
-         ma.monitor_id, ca.custom_pattern_id, \
-         COALESCE(ma.symbol, ca.symbol) AS symbol, \
-         COALESCE(ma.interval, ca.interval) AS interval \
-         FROM notifications n \
-         LEFT JOIN market_alerts ma ON ma.id = n.market_alert_id \
-         LEFT JOIN custom_pattern_alerts ca ON ca.id = n.custom_alert_id \
-         WHERE n.id = ? AND n.user_id = ?",
-    )
+    sqlx::query_as::<_, Notification>(concat!(
+        select_notifications!(),
+        "WHERE n.id = ? AND n.user_id = ?"
+    ))
     .bind(id)
     .bind(user_id)
     .fetch_optional(db)
