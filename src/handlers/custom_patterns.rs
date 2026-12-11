@@ -19,7 +19,9 @@ use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
 use crate::handlers::monitors::{Fields, field};
 use crate::handlers::{Nav, pretty_time};
-use crate::market::{Interval, Kline, Symbol, format_price, format_time};
+use crate::market::{
+    Interval, Kline, Symbol, format_price, format_time, market_href, market_label,
+};
 use crate::models::custom_pattern::{self, CustomPattern, Definition, MAX_PER_USER};
 use crate::models::user::User;
 use crate::monitoring::{TICK, custom_summary};
@@ -240,13 +242,6 @@ impl<'a> FormValues<'a> {
     }
 }
 
-fn market_label(symbol: &str, interval: &str) -> String {
-    match (Symbol::parse(symbol), Interval::parse(interval)) {
-        (Some(s), Some(i)) => format!("{} · {}", s.display(), i.label()),
-        _ => format!("{symbol} · {interval}"),
-    }
-}
-
 /// "A and B", "A or B or C".
 fn rule_text(rule: &Rule) -> String {
     let joiner = match rule.combine {
@@ -452,7 +447,7 @@ impl AlertView {
             close: format_price(a.close),
             detected: pretty_time(&a.detected_at),
             market: market_label(&a.symbol, &a.interval),
-            market_href: format!("/markets/{}?interval={}", a.symbol, a.interval),
+            market_href: market_href(&a.symbol, &a.interval),
             summary: a.summary.clone(),
         }
     }
@@ -572,7 +567,7 @@ async fn render_show(
         id: p.id,
         name: p.name.clone(),
         market: market_label(&p.symbol, &p.interval),
-        market_href: format!("/markets/{}?interval={}", p.symbol, p.interval),
+        market_href: market_href(&p.symbol, &p.interval),
         rule: rule_text(&rule),
         match_label: rule.combine.label(),
         active: p.active,

@@ -169,6 +169,20 @@ impl Kline {
     }
 }
 
+/// A stored market as people read it, e.g. `BTC/USDT · 1 hour`. Values the
+/// application does not support are shown as stored.
+pub fn market_label(symbol: &str, interval: &str) -> String {
+    match (Symbol::parse(symbol), Interval::parse(interval)) {
+        (Some(s), Some(i)) => format!("{} · {}", s.display(), i.label()),
+        _ => format!("{symbol} · {interval}"),
+    }
+}
+
+/// The market page for a stored market, e.g. `/markets/btcusdt?interval=1h`.
+pub fn market_href(symbol: &str, interval: &str) -> String {
+    format!("/markets/{symbol}?interval={interval}")
+}
+
 /// Formats a price with sensible precision for its size.
 pub fn format_price(price: f64) -> String {
     let abs = price.abs();
@@ -219,6 +233,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markets_are_labelled_and_linked() {
+        assert_eq!(market_label("ethusdt", "4h"), "ETH/USDT · 4 hours");
+        assert_eq!(market_label("dogeusdt", "2h"), "dogeusdt · 2h");
+        assert_eq!(market_href("btcusdt", "1h"), "/markets/btcusdt?interval=1h");
+    }
 
     #[test]
     fn symbols_and_intervals_parse_only_supported_values() {

@@ -16,7 +16,7 @@ use crate::AppState;
 use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
 use crate::handlers::{Nav, pretty_time};
-use crate::market::{Interval, Symbol, format_price, format_time};
+use crate::market::{Interval, Symbol, format_price, format_time, market_href, market_label};
 use crate::models::monitor::{self, Alert, Monitor};
 use crate::models::user::User;
 use crate::monitoring::TICK;
@@ -91,17 +91,12 @@ struct AlertView {
 
 impl AlertView {
     fn new(a: &Alert) -> Self {
-        let symbol = Symbol::parse(&a.symbol);
         let confirmed = a.status == "confirmed";
         AlertView {
             pattern: PatternKind::from_slug(&a.pattern)
                 .map_or("Unknown pattern", PatternKind::name),
-            market: format!(
-                "{} · {}",
-                symbol.map_or_else(|| a.symbol.clone(), |s| s.display().to_owned()),
-                a.interval
-            ),
-            market_href: format!("/markets/{}?interval={}", a.symbol, a.interval),
+            market: market_label(&a.symbol, &a.interval),
+            market_href: market_href(&a.symbol, &a.interval),
             confirmed,
             status: if confirmed {
                 "Confirmed"
@@ -141,13 +136,6 @@ struct MonitorRow {
     alert_count: i64,
     last_checked: Option<String>,
     last_error: Option<String>,
-}
-
-fn market_label(m: &Monitor) -> String {
-    match m.market() {
-        Some((s, i)) => format!("{} · {}", s.display(), i.label()),
-        None => format!("{} · {}", m.symbol, m.interval),
-    }
 }
 
 fn pattern_names(m: &Monitor) -> String {
@@ -214,7 +202,7 @@ async fn render_list(
             .iter()
             .map(|s| MonitorRow {
                 id: s.monitor.id,
-                market: market_label(&s.monitor),
+                market: market_label(&s.monitor.symbol, &s.monitor.interval),
                 patterns: pattern_names(&s.monitor),
                 active: s.monitor.active,
                 alert_count: s.alert_count,
@@ -361,12 +349,12 @@ async fn render_show(
 ) -> Result<Response, AppError> {
     let alerts = monitor::alerts_for_monitor(&state.db, m.id, user.id, MONITOR_ALERTS).await?;
     let page = ShowTemplate {
-        title: format!("Monitor: {}", market_label(&m)),
+        title: format!("Monitor: {}", market_label(&m.symbol, &m.interval)),
         nav: Nav::new(Some(user), csrf),
         csrf_token: csrf.as_str().to_owned(),
         id: m.id,
-        market: market_label(&m),
-        market_href: format!("/markets/{}?interval={}", m.symbol, m.interval),
+        market: market_label(&m.symbol, &m.interval),
+        market_href: market_href(&m.symbol, &m.interval),
         active: m.active,
         created: pretty_time(&m.created_at),
         last_checked: m.last_checked_at.as_deref().map(pretty_time),
