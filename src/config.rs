@@ -11,6 +11,10 @@ use url::Url;
 
 /// Upload size limits accepted for `MAX_UPLOAD_SIZE_MB`.
 const MIN_UPLOAD_MB: u64 = 1;
+/// Allowed range for `AI_DAILY_LIMIT`.
+const AI_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000;
+/// Default for `AI_DAILY_LIMIT`.
+pub const DEFAULT_AI_DAILY_LIMIT: u32 = 50;
 const MAX_UPLOAD_MB: u64 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +77,9 @@ pub struct Config {
     /// updates. When off, market pages use REST data only.
     pub binance_live_updates: bool,
     pub max_upload_size_mb: u64,
+    /// OpenAI requests (chart analyses and questions) each user may make in
+    /// any 24 hours. Every request is a paid API call.
+    pub ai_daily_limit: u32,
     /// Directory where uploaded chart images are stored. It is never served
     /// directly; images are sent by a handler that checks ownership.
     pub upload_dir: PathBuf,
@@ -191,6 +198,21 @@ impl Config {
             },
         };
 
+        let ai_daily_limit = match get("AI_DAILY_LIMIT") {
+            None => DEFAULT_AI_DAILY_LIMIT,
+            Some(raw) => match raw.parse::<u32>() {
+                Ok(n) if AI_LIMIT_RANGE.contains(&n) => n,
+                _ => {
+                    problems.push(format!(
+                        "AI_DAILY_LIMIT must be a whole number from {} to {}, got {raw:?}",
+                        AI_LIMIT_RANGE.start(),
+                        AI_LIMIT_RANGE.end()
+                    ));
+                    DEFAULT_AI_DAILY_LIMIT
+                }
+            },
+        };
+
         // `match` on a tuple of Options: only when every required value is
         // present (and no problems were found) do we build the Config.
         match (
@@ -220,6 +242,7 @@ impl Config {
                 binance_ws_url: ws,
                 binance_live_updates,
                 max_upload_size_mb,
+                ai_daily_limit,
                 upload_dir: PathBuf::from(get("UPLOAD_DIR").unwrap_or_else(|| "uploads".into())),
             }),
             _ => Err(ConfigError { problems }),
@@ -315,6 +338,7 @@ mod tests {
         assert_eq!(cfg.binance_rest_url.as_str(), "https://api.binance.com/");
         assert_eq!(cfg.binance_ws_url.scheme(), "wss");
         assert_eq!(cfg.max_upload_size_mb, 10);
+        assert_eq!(cfg.ai_daily_limit, DEFAULT_AI_DAILY_LIMIT);
         assert_eq!(cfg.max_upload_bytes(), 10 * 1024 * 1024);
         assert_eq!(cfg.openai_base_url.as_str(), "https://api.openai.com/v1");
         assert_eq!(cfg.upload_dir, PathBuf::from("uploads"));
@@ -352,6 +376,7 @@ mod tests {
             ("BINANCE_REST_URL", "https://api.binance.com"),
             ("BINANCE_WS_URL", "wss://stream.binance.com:9443/ws"),
             ("MAX_UPLOAD_SIZE_MB", "25"),
+            ("AI_DAILY_LIMIT", "50"),
         ]))
         .unwrap();
         assert_eq!(cfg.app_env, AppEnv::Production);
@@ -395,6 +420,9 @@ mod tests {
             ("MAX_UPLOAD_SIZE_MB", "0"),
             ("MAX_UPLOAD_SIZE_MB", "51"),
             ("MAX_UPLOAD_SIZE_MB", "ten"),
+            ("AI_DAILY_LIMIT", "0"),
+            ("AI_DAILY_LIMIT", "10001"),
+            ("AI_DAILY_LIMIT", "lots"),
             ("OPENAI_BASE_URL", "ftp://api.openai.com"),
         ];
         for &(key, value) in cases {

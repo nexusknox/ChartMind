@@ -1016,3 +1016,55 @@ async fn marker_labels_cannot_inject_html() {
     assert_eq!(markers[3]["label"], hostile);
     client.cleanup().await;
 }
+
+/// Uses up owner@example.com's (user 1) daily AI requests.
+async fn use_up_ai_requests(db: &SqlitePool) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    for _ in 0..chartmind::config::DEFAULT_AI_DAILY_LIMIT {
+        sqlx::query(
+            "INSERT INTO ai_requests (user_id, kind, created_at) VALUES (1, 'question', ?)",
+        )
+        .bind(now)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_daily_ai_limit_stops_paid_requests() {
+    let (mock, mut client) = analysed_chart("ai-limit").await;
+    use_up_ai_requests(&client.db).await;
+    let before = mock.requests().len();
+
+    // Questions are refused without calling OpenAI, keeping the text.
+    let res = client.ask(1, "Why is this bullish?").await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        res.body.contains("today&#39;s limit of AI requests"),
+        "{}",
+        res.body
+    );
+    assert!(res.body.contains("Why is this bullish?"));
+    assert_eq!(client.message_count().await, 0);
+
+    // A new upload is stored, and its analysis says why it did not run.
+    let res = client.upload("second.png", PNG).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let page = client.get("/charts/2").await;
+    assert!(page.body.contains("today&#39;s limit of AI requests"));
+    assert_eq!(mock.requests().len(), before, "OpenAI was not called");
+
+    // Requests older than a day no longer count.
+    sqlx::query("UPDATE ai_requests SET created_at = created_at - 86400")
+        .execute(&client.db)
+        .await
+        .unwrap();
+    mock.reply(200, completion("Because the highs rise."), None);
+    let res = client.ask(1, "Why is this bullish?").await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    client.cleanup().await;
+}

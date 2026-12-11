@@ -17,6 +17,7 @@ use crate::auth::{CsrfToken, RequireUser};
 use crate::error::AppError;
 use crate::handlers::chart_markers::{self, FindingSection};
 use crate::handlers::{Nav, pretty_time};
+use crate::models::ai_usage;
 use crate::models::chart::{self, Chart, ChartSummary, NewChart};
 use crate::models::conversation::{self, ChatMessage, Role};
 use crate::models::user::User;
@@ -248,9 +249,30 @@ pub async fn upload(
     Ok(Redirect::to(&format!("/charts/{}", chart.id)).into_response())
 }
 
-/// Calls the vision model and stores the outcome, success or failure.
+/// Shown when a user has used up their OpenAI requests for the day.
+const AI_LIMIT_REACHED: &str = "You have reached today's limit of AI requests. Try again later.";
+
+/// Calls the vision model and stores the outcome, success or failure. A
+/// user over the daily AI limit gets a failed analysis saying so, which
+/// they can retry later from the chart's page.
 async fn run_analysis(state: &AppState, chart: &Chart, image: &[u8]) -> Result<(), AppError> {
     let model = state.openai.model();
+    let allowed = ai_usage::try_reserve(
+        &state.db,
+        chart.user_id,
+        ai_usage::Kind::Analysis,
+        state.config.ai_daily_limit,
+    )
+    .await?;
+    if !allowed {
+        tracing::warn!(
+            user_id = chart.user_id,
+            chart_id = chart.id,
+            "daily AI limit reached"
+        );
+        chart::save_analysis_failure(&state.db, chart.id, model, AI_LIMIT_REACHED).await?;
+        return Ok(());
+    }
     match state.openai.analyze_chart(image, &chart.content_type).await {
         Ok(analysis) => {
             let json = serde_json::to_string(&analysis)
@@ -520,6 +542,27 @@ pub async fn ask(
         let msg = "Questions can be asked once the chart has been analysed.";
         return fail(StatusCode::CONFLICT, msg.into(), chart).await;
     };
+
+    let allowed = ai_usage::try_reserve(
+        &state.db,
+        user.id,
+        ai_usage::Kind::Question,
+        state.config.ai_daily_limit,
+    )
+    .await?;
+    if !allowed {
+        tracing::warn!(
+            user_id = user.id,
+            chart_id = chart.id,
+            "daily AI limit reached"
+        );
+        return fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            AI_LIMIT_REACHED.into(),
+            chart,
+        )
+        .await;
+    }
 
     let image = upload::read(&state.config.upload_dir, &chart.stored_name)
         .await
