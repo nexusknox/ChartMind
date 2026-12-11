@@ -301,6 +301,19 @@ pub struct Alert {
     pub detected_at: String,
 }
 
+/// Deletes alerts detected more than `days` days ago (and, by cascade,
+/// their notifications). Returns how many alerts were removed.
+pub async fn delete_alerts_older_than(db: &SqlitePool, days: i64) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM custom_pattern_alerts \
+         WHERE detected_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)",
+    )
+    .bind(format!("-{days} days"))
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// A pattern's alerts, newest first.
 pub async fn alerts_for_pattern(
     db: &SqlitePool,

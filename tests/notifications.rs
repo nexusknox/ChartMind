@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use chartmind::market::{Interval, Symbol};
 use chartmind::models::custom_pattern::{self, CustomPattern, Definition};
 use chartmind::models::monitor::{self, Monitor, NewAlert};
+use chartmind::monitoring;
 use chartmind::patterns::PatternKind;
 use chartmind::patterns::conditions::{Combine, Condition, Rule};
 use common::Client;
@@ -376,5 +377,53 @@ async fn notification_text_is_escaped() {
     let inbox = client.get("/notifications").await;
     assert!(!inbox.body.contains("<script>alert(1)</script>"));
     assert!(inbox.body.contains("&#60;script&#62;alert(1)"));
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn old_alerts_and_their_notifications_are_pruned() {
+    let mut client = new_client("prune").await;
+    client.register("trader@example.com").await;
+    let db = client.db().clone();
+    let m = make_monitor(&db, 1).await;
+    monitor::record_alert(&db, &m, &developing(1_000))
+        .await
+        .unwrap();
+    monitor::record_alert(&db, &m, &developing(500_000))
+        .await
+        .unwrap();
+    let p = make_custom(&db, 1, "Dip buy").await;
+    custom_alert(&db, &p, 5_000).await;
+    custom_alert(&db, &p, 6_000).await;
+    // The first alert of each kind is older than the retention period.
+    for sql in [
+        "UPDATE market_alerts SET detected_at = '2020-01-01T00:00:00Z' \
+         WHERE id = (SELECT MIN(id) FROM market_alerts)",
+        "UPDATE custom_pattern_alerts SET detected_at = '2020-01-01T00:00:00Z' \
+         WHERE id = (SELECT MIN(id) FROM custom_pattern_alerts)",
+    ] {
+        sqlx::query(sql).execute(&db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO ai_requests (user_id, kind, created_at) VALUES (1, 'question', 0)")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let report = monitoring::prune(&db).await.unwrap();
+    assert_eq!(
+        (
+            report.market_alerts,
+            report.custom_alerts,
+            report.ai_requests
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        notification_ids(&db, false).await.len(),
+        2,
+        "recent ones stay"
+    );
+    let again = monitoring::prune(&db).await.unwrap();
+    assert_eq!(again, monitoring::PruneReport::default());
     client.cleanup().await;
 }

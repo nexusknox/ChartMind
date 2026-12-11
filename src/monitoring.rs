@@ -51,6 +51,11 @@ pub const TICK: Duration = Duration::from_secs(15);
 pub const MAX_CONCURRENT_MARKETS: usize = 4;
 /// A confirmed pattern alerts only if it broke out this recently.
 pub const RECENT_BREAKOUT_CANDLES: usize = 5;
+/// Alerts (and their notifications) are kept this many days.
+pub const ALERT_RETENTION_DAYS: i64 = 180;
+/// How often old records are pruned.
+pub const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+
 /// The most candles a custom pattern evaluates in one pass, if several
 /// closed since its last evaluation.
 pub const CUSTOM_CATCH_UP_CANDLES: usize = 5;
@@ -418,14 +423,47 @@ async fn evaluate_custom(
     Ok(())
 }
 
+/// What [`prune`] removed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PruneReport {
+    pub market_alerts: u64,
+    pub custom_alerts: u64,
+    pub ai_requests: u64,
+    pub sessions: u64,
+}
+
+/// Removes records that are no longer needed, so tables do not grow
+/// forever: alerts older than [`ALERT_RETENTION_DAYS`] (their
+/// notifications go with them), AI usage records older than a day, and
+/// expired sessions.
+pub async fn prune(db: &SqlitePool) -> Result<PruneReport, sqlx::Error> {
+    Ok(PruneReport {
+        market_alerts: monitor::delete_alerts_older_than(db, ALERT_RETENTION_DAYS).await?,
+        custom_alerts: custom_pattern::delete_alerts_older_than(db, ALERT_RETENTION_DAYS).await?,
+        ai_requests: crate::models::ai_usage::delete_expired(db).await?,
+        sessions: crate::models::session::delete_expired(db).await?,
+    })
+}
+
 /// Runs [`run_once`] every [`TICK`] until `shutdown` becomes `true`. A pass
 /// in progress is abandoned at shutdown; its work is safely redone after a
 /// restart because progress is only recorded per completed monitor.
 pub async fn run(db: SqlitePool, market: MarketData, mut shutdown: watch::Receiver<bool>) {
     tracing::info!("market monitoring started");
+    let mut last_prune: Option<std::time::Instant> = None;
     loop {
         if *shutdown.borrow() {
             break;
+        }
+        if last_prune.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
+            last_prune = Some(std::time::Instant::now());
+            match prune(&db).await {
+                Ok(report) if report != PruneReport::default() => {
+                    tracing::info!(?report, "old records pruned");
+                }
+                Ok(_) => {}
+                Err(err) => tracing::error!(%err, "pruning old records failed"),
+            }
         }
         // A panic in a pass (a bug) is caught and logged so monitoring
         // carries on with the next pass instead of stopping silently.
