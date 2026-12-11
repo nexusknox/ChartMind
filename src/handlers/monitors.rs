@@ -27,9 +27,9 @@ const MONITOR_ALERTS: i64 = 100;
 const RECENT_ALERTS: i64 = 20;
 
 /// A form with repeated fields (`pattern=a&pattern=b`), read as pairs.
-type Fields = Vec<(String, String)>;
+pub(crate) type Fields = Vec<(String, String)>;
 
-fn field<'a>(fields: &'a Fields, name: &str) -> &'a str {
+pub(crate) fn field<'a>(fields: &'a Fields, name: &str) -> &'a str {
     fields
         .iter()
         .find(|(k, _)| k == name)

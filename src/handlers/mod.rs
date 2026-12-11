@@ -5,6 +5,7 @@ pub mod auth;
 pub mod candle_chart;
 pub mod chart_markers;
 pub mod charts;
+pub mod custom_patterns;
 pub mod dashboard;
 pub mod health;
 pub mod home;

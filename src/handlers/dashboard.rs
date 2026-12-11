@@ -48,8 +48,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "Custom patterns",
-        description: "Define your own conditions to watch for.",
-        href: None,
+        description: "Combine conditions such as swing-high breaks, engulfing candles and moving average retests, and get an alert when they happen.",
+        href: Some("/custom-patterns"),
     },
     Tool {
         name: "Alerts",

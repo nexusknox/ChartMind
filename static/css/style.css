@@ -443,3 +443,11 @@ a.pill { text-decoration: none; }
 @media (max-width: 760px) {
   .monitor-layout { grid-template-columns: 1fr; }
 }
+
+/* Custom patterns. */
+.stack-form label.check.indent { padding-left: 26px; color: var(--muted); font-size: 0.9rem; }
+.stack-form label.check.indent select { padding: 4px 8px; }
+.stack-form input[type="text"] { width: 100%; }
+.preview-card { margin: 24px 0 16px; }
+.match-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; }
+.rules-card p + p { margin-top: 6px; }

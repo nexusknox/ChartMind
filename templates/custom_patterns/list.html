@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head">
+  <h1>Custom patterns</h1>
+  <p class="muted">Build your own pattern from a few predefined conditions, combine them with AND or OR, and choose the market to watch. ChartMind checks each pattern with explicit rules whenever a candle closes and records an alert when it matches.</p>
+</section>
+
+{% if let Some(m) = message %}
+<p class="flash" role="status">{{ m }}</p>
+{% endif %}
+
+<div class="monitor-layout">
+  <section class="card">
+    <h2>New custom pattern</h2>
+    {% if let Some(error) = error %}
+    <div class="form-errors" role="alert"><p>{{ error }}</p></div>
+    {% endif %}
+    {% include "custom_patterns/form.html" %}
+    <p class="muted small">Up to {{ max_patterns }} patterns. Checks run about every {{ tick_seconds }} seconds and only use closed candles.</p>
+  </section>
+
+  <section>
+    <h2>Your custom patterns</h2>
+    {% if patterns.is_empty() %}
+    <p class="card muted">You have no custom patterns yet.</p>
+    {% else %}
+    <ul class="monitor-list">
+      {% for p in patterns %}
+      <li class="card monitor-row">
+        <h3><a href="/custom-patterns/{{ p.id }}">{{ p.name }}</a></h3>
+        <p class="pattern-tags">
+          <span class="pill muted">{{ p.market }}</span>
+          <span class="pill {% if p.active %}ok{% else %}muted{% endif %}">{% if p.active %}Active{% else %}Paused{% endif %}</span>
+          <span class="pill muted">{{ p.alert_count }} alert{% if p.alert_count != 1 %}s{% endif %}</span>
+        </p>
+        <p class="muted small">{{ p.rule }}</p>
+        <p class="muted small">{% if let Some(t) = p.last_checked %}Last checked {{ t }}{% else %}Not checked yet{% endif %}</p>
+        {% if let Some(e) = p.last_error %}<p class="small warn-text">{{ e }}</p>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card rules-card">
+  <h2>The conditions</h2>
+  <p class="muted small">Every condition is an event on one closed candle, judged only from that candle and the ones before it. Swing points count once three later candles have confirmed them.</p>
+  <dl class="rule-list">
+    {% for h in help %}
+    <dt>{{ h.name }}</dt>
+    <dd>{{ h.rule }}</dd>
+    {% endfor %}
+  </dl>
+</section>
+
+<p class="notice">
+  Custom patterns describe price action that matched rules you chose. They are not trading signals or financial advice, and ChartMind never places trades.
+</p>
+{% endblock %}

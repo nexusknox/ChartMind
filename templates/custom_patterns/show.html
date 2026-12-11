@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head page-head-row">
+  <div>
+    <h1>{{ name }}</h1>
+    <p class="muted">
+      <span class="pill {% if active %}ok{% else %}muted{% endif %}">{% if active %}Active{% else %}Paused{% endif %}</span>
+      {{ market }} · created {{ created }} ·
+      {% if let Some(t) = last_checked %}last checked {{ t }}{% else %}not checked yet{% endif %}
+    </p>
+  </div>
+  <a class="button secondary" href="{{ market_href }}">View market</a>
+</section>
+
+{% if let Some(m) = message %}
+<p class="flash" role="status">{{ m }}</p>
+{% endif %}
+{% if let Some(e) = last_error %}
+<div class="form-errors" role="status"><p>{{ e }}</p></div>
+{% endif %}
+
+<section class="card rules-card">
+  <h2>Matches when</h2>
+  <p>{{ rule }}.</p>
+  <p class="muted small">{{ match_label }}.</p>
+</section>
+
+<div class="monitor-layout">
+  <section class="card">
+    <h2>Edit pattern</h2>
+    {% if let Some(error) = error %}
+    <div class="form-errors" role="alert"><p>{{ error }}</p></div>
+    {% endif %}
+    {% include "custom_patterns/form.html" %}
+  </section>
+
+  <section class="card">
+    <h2>Watching</h2>
+    <form method="post" action="/custom-patterns/{{ id }}/toggle" class="stack-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if active %}
+      <input type="hidden" name="active" value="false">
+      <p>This pattern is checked each time a candle closes on {{ market }}.</p>
+      <button type="submit" class="button secondary">Pause watching</button>
+      {% else %}
+      <input type="hidden" name="active" value="true">
+      <p>Watching is paused. Its alerts are kept.</p>
+      <button type="submit" class="button">Resume watching</button>
+      {% endif %}
+    </form>
+    <form method="post" action="/custom-patterns/{{ id }}/delete" class="stack-form danger-zone">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="button danger">Delete pattern and its alerts</button>
+    </form>
+  </section>
+</div>
+
+<section>
+  <h2>Alerts</h2>
+  {% if alerts.is_empty() %}
+  <p class="card muted">No alerts yet. An alert is recorded when a newly closed candle matches this pattern.</p>
+  {% else %}
+  <ul class="alert-list">
+    {% for alert in alerts %}
+    <li class="card alert-item">
+      <div class="alert-head">
+        <h3>Candle opened {{ alert.candle }}</h3>
+        <p class="pattern-tags">
+          <span class="pill muted">Close {{ alert.close }}</span>
+          <a class="pill muted" href="{{ alert.market_href }}">{{ alert.market }}</a>
+        </p>
+      </div>
+      <p>Detected {{ alert.detected }}</p>
+      <p class="muted small">{{ alert.summary }}</p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card preview-card">
+  <h2>Recent matches</h2>
+  {% if let Some(count) = preview.candles %}
+  <p class="muted small">Where this pattern matched in the last {{ count }} closed candles of {{ market }}{% if preview.total > preview.matches.len() %}, newest {{ preview.matches.len() }} of {{ preview.total }}{% endif %}. This preview is for checking the definition; only candles that close from now on create alerts.</p>
+  {% if preview.matches.is_empty() %}
+  <p>No matches in these candles.</p>
+  {% else %}
+  <ul class="match-list">
+    {% for m in preview.matches %}
+    <li><strong>{{ m.candle }}</strong> <span class="muted small">{{ m.summary }}</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% else %}
+  <p class="muted">Market data is unavailable right now, so recent matches cannot be shown.</p>
+  {% endif %}
+</section>
+
+<p><a href="/custom-patterns">All custom patterns</a></p>
+{% endblock %}

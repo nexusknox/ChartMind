@@ -1,0 +1,38 @@
+<form method="post" action="{{ form.action }}" class="stack-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="name">Name</label>
+  <input id="name" name="name" type="text" required maxlength="{{ form.max_name }}" value="{{ form.name }}" placeholder="e.g. Breakout after a higher low">
+  <label for="symbol">Trading pair</label>
+  <select id="symbol" name="symbol">
+    {% for s in form.symbols %}
+    <option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>
+    {% endfor %}
+  </select>
+  <label for="interval">Timeframe</label>
+  <select id="interval" name="interval">
+    {% for i in form.intervals %}
+    <option value="{{ i.value }}"{% if i.selected %} selected{% endif %}>{{ i.label }}</option>
+    {% endfor %}
+  </select>
+  <fieldset class="pattern-picks">
+    <legend>Conditions</legend>
+    {% for c in form.conditions %}
+    <label class="check" title="{{ c.rule }}"><input type="checkbox" name="condition" value="{{ c.slug }}"{% if c.checked %} checked{% endif %}> {{ c.name }}</label>
+    {% if c.moving_average %}
+    <label class="check indent">Moving average length
+      <select name="ma_period" aria-label="Moving average length">
+        {% for p in form.ma_periods %}
+        <option value="{{ p.value }}"{% if p.selected %} selected{% endif %}>{{ p.value }} candles</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    {% endfor %}
+  </fieldset>
+  <fieldset class="pattern-picks">
+    <legend>Combine conditions</legend>
+    <label class="check"><input type="radio" name="match" value="all"{% if form.match_all %} checked{% endif %}> All on the same candle (AND)</label>
+    <label class="check"><input type="radio" name="match" value="any"{% if !form.match_all %} checked{% endif %}> Any one of them (OR)</label>
+  </fieldset>
+  <button type="submit" class="button">{{ form.submit }}</button>
+</form>
