@@ -132,14 +132,6 @@ main { padding-top: 32px; padding-bottom: 48px; }
 .page-head { margin-bottom: 20px; }
 .page-head h1 { margin: 0 0 4px; }
 .page-head p { margin: 0; }
-.tool .status {
-  margin-top: 10px;
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--warn);
-}
-
 @media (max-width: 560px) {
   .header-inner { flex-direction: column; align-items: flex-start; }
   .nav { justify-content: flex-start; gap: 14px; }
@@ -462,3 +454,17 @@ a.pill { text-decoration: none; }
 .alert-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
 .button.small-button { padding: 6px 12px; font-size: 0.88rem; }
 .pager { display: flex; gap: 16px; align-items: center; justify-content: center; margin: 16px 0; }
+
+/* Dashboard. */
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+a.stat { display: flex; flex-direction: column; gap: 2px; text-decoration: none; color: var(--text); }
+a.stat:hover { border-color: var(--accent); }
+.stat-value { font-size: 1.8rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat-label { color: var(--muted); font-size: 0.9rem; }
+.stat-alert { border-color: var(--warn); }
+.stat-alert .stat-value { color: var(--warn); }
+.getting-started, .latest-alerts { margin-bottom: 24px; }
+.getting-started ol { margin: 8px 0; padding-left: 20px; display: grid; gap: 6px; }
+.latest-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
+.latest-list li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.section-title { font-size: 1.1rem; margin: 0 0 10px; }

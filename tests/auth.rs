@@ -206,7 +206,8 @@ async fn register_login_and_logout() {
     for tool in [
         "Chart analysis",
         "Previous uploads",
-        "Chart conversations",
+        "Pattern scanner",
+        "Live markets",
         "Market monitoring",
         "Custom patterns",
         "Alerts",

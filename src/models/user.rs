@@ -108,6 +108,34 @@ pub async fn find_credentials(
     }))
 }
 
+/// Counts shown on a user's dashboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, sqlx::FromRow)]
+pub struct Activity {
+    pub charts: i64,
+    pub monitors: i64,
+    pub active_monitors: i64,
+    pub custom_patterns: i64,
+    pub active_custom_patterns: i64,
+}
+
+/// What the user has set up, in one query (each count uses the table's
+/// per-user index).
+pub async fn activity(db: &SqlitePool, user_id: i64) -> Result<Activity, sqlx::Error> {
+    sqlx::query_as::<_, Activity>(
+        "SELECT \
+         (SELECT COUNT(*) FROM charts WHERE user_id = ?1) AS charts, \
+         (SELECT COUNT(*) FROM market_monitors WHERE user_id = ?1) AS monitors, \
+         (SELECT COUNT(*) FROM market_monitors WHERE user_id = ?1 AND active = 1) \
+           AS active_monitors, \
+         (SELECT COUNT(*) FROM custom_patterns WHERE user_id = ?1) AS custom_patterns, \
+         (SELECT COUNT(*) FROM custom_patterns WHERE user_id = ?1 AND active = 1) \
+           AS active_custom_patterns",
+    )
+    .bind(user_id)
+    .fetch_one(db)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,18 +6,62 @@
   <p class="muted">Signed in as {{ email }}.</p>
 </section>
 
+<section class="stat-grid" aria-label="Overview">
+  <a class="card stat{% if unread > 0 %} stat-alert{% endif %}" href="/notifications">
+    <span class="stat-value">{{ unread }}</span>
+    <span class="stat-label">new alert{% if unread != 1 %}s{% endif %}</span>
+  </a>
+  <a class="card stat" href="/monitors">
+    <span class="stat-value">{{ activity.active_monitors }}</span>
+    <span class="stat-label">active monitor{% if activity.active_monitors != 1 %}s{% endif %}{% if activity.monitors > activity.active_monitors %} ({{ activity.monitors - activity.active_monitors }} paused){% endif %}</span>
+  </a>
+  <a class="card stat" href="/custom-patterns">
+    <span class="stat-value">{{ activity.active_custom_patterns }}</span>
+    <span class="stat-label">active custom pattern{% if activity.active_custom_patterns != 1 %}s{% endif %}{% if activity.custom_patterns > activity.active_custom_patterns %} ({{ activity.custom_patterns - activity.active_custom_patterns }} paused){% endif %}</span>
+  </a>
+  <a class="card stat" href="/charts">
+    <span class="stat-value">{{ activity.charts }}</span>
+    <span class="stat-label">chart{% if activity.charts != 1 %}s{% endif %} uploaded</span>
+  </a>
+</section>
+
+{% if new_user %}
+<section class="card getting-started">
+  <h2>Getting started</h2>
+  <ol>
+    <li><a href="/charts/new">Upload a chart screenshot</a> for an explanation of its structure and patterns.</li>
+    <li><a href="/monitors">Create a market monitor</a> to watch BTC, ETH or SOL for patterns such as double tops and flags.</li>
+    <li><a href="/custom-patterns">Build a custom pattern</a> from conditions like a break above the previous swing high.</li>
+  </ol>
+  <p class="muted small">Alerts from monitors and custom patterns appear here and under Alerts in the menu.</p>
+</section>
+{% else %}
+<section class="card latest-alerts">
+  <div class="alert-head">
+    <h2>Latest alerts</h2>
+    <a href="/notifications">{% if unread > 0 %}View new alerts{% else %}All alerts{% endif %}</a>
+  </div>
+  {% if latest.is_empty() %}
+  <p class="muted">No alerts yet. They appear when a monitor or custom pattern finds something.</p>
+  {% else %}
+  <ul class="latest-list">
+    {% for a in latest %}
+    <li>
+      {% if !a.read %}<span class="pill warn">New</span> {% endif %}<a href="/notifications?show=all">{{ a.title }}</a>
+      <span class="muted small">{{ a.created }} · <a href="{{ a.market_href }}">{{ a.market }}</a></span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+
+<h2 class="section-title">Tools</h2>
 <section class="features" aria-label="Tools">
   {% for tool in tools %}
   <article class="card tool">
-    {% if let Some(href) = tool.href %}
-    <h2><a href="{{ href }}">{{ tool.name }}</a></h2>
+    <h2><a href="{{ tool.href }}">{{ tool.name }}</a></h2>
     <p>{{ tool.description }}</p>
-    <p><a class="button secondary" href="{{ href }}">Open</a></p>
-    {% else %}
-    <h2>{{ tool.name }}</h2>
-    <p>{{ tool.description }}</p>
-    <p class="status">Coming in a later stage</p>
-    {% endif %}
   </article>
   {% endfor %}
 </section>

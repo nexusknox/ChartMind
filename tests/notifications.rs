@@ -98,6 +98,11 @@ async fn the_inbox_requires_login() {
 async fn alerts_notify_and_show_an_unread_badge() {
     let mut client = new_client("notify").await;
     client.register("trader@example.com").await;
+    let fresh = client.get("/dashboard").await;
+    assert!(
+        fresh.body.contains("Getting started"),
+        "a new user is shown where to begin"
+    );
     let empty = client.get("/notifications").await;
     assert!(empty.body.contains("You are all caught up"));
     assert!(!empty.body.contains(r#"class="badge""#));
@@ -131,6 +136,18 @@ async fn alerts_notify_and_show_an_unread_badge() {
             .contains(r#"<span class="badge" aria-label="3 unread">3</span>"#),
         "the header shows the unread count on every page"
     );
+    assert!(
+        dashboard
+            .body
+            .contains(r#"<span class="stat-value">3</span>"#)
+    );
+    assert!(
+        dashboard
+            .body
+            .contains("Dip buy matched on ETH/USDT · 4 hours"),
+        "the latest alerts are on the dashboard"
+    );
+    assert!(!dashboard.body.contains("Getting started"));
     let inbox = client.get("/notifications").await;
     assert!(inbox.body.contains("3 new alerts."));
     assert!(
