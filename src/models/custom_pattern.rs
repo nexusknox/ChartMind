@@ -8,7 +8,8 @@
 
 use sqlx::SqlitePool;
 
-use crate::market::{Interval, Symbol};
+use crate::market::{Interval, Symbol, market_label};
+use crate::models::notification::{self, Source};
 use crate::patterns::conditions::{Combine, Condition, Rule};
 
 /// The most custom patterns one user can keep.
@@ -246,13 +247,14 @@ pub struct NewAlert {
     pub summary: String,
 }
 
-/// Stores an alert. Returns `false` if this candle already alerted for the
-/// pattern.
+/// Stores an alert and notifies the user, in one transaction. Returns
+/// `false` if this candle already alerted for the pattern.
 pub async fn record_alert(
     db: &SqlitePool,
     pattern: &CustomPattern,
     alert: &NewAlert,
 ) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query(
         "INSERT INTO custom_pattern_alerts \
          (custom_pattern_id, user_id, symbol, interval, candle_time, close, summary) \
@@ -266,9 +268,25 @@ pub async fn record_alert(
     .bind(alert.candle_time)
     .bind(alert.close)
     .bind(&alert.summary)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    Ok(result.rows_affected() == 1)
+    let created = result.rows_affected() == 1;
+    if created {
+        notification::insert(
+            &mut tx,
+            pattern.user_id,
+            Source::CustomAlert(result.last_insert_rowid()),
+            &format!(
+                "{} matched on {}",
+                pattern.name,
+                market_label(&pattern.symbol, &pattern.interval)
+            ),
+            &alert.summary,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(created)
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

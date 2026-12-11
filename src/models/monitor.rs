@@ -7,7 +7,8 @@
 
 use sqlx::SqlitePool;
 
-use crate::market::{Interval, Symbol};
+use crate::market::{Interval, Symbol, market_label};
+use crate::models::notification::{self, Source};
 use crate::patterns::PatternKind;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -255,9 +256,25 @@ fn same_occurrence(a: (i64, i64), b: (i64, i64)) -> bool {
     shared * 2 > shorter
 }
 
+/// Notification title for an alert, e.g. `Double top confirmed on
+/// BTC/USDT · 1 hour`.
+fn notification_title(monitor: &Monitor, alert: &NewAlert) -> String {
+    format!(
+        "{} {} on {}",
+        alert.pattern.name(),
+        if alert.confirmed {
+            "confirmed"
+        } else {
+            "developing"
+        },
+        market_label(&monitor.symbol, &monitor.interval)
+    )
+}
+
 /// Stores a detection unless the same occurrence is already stored. A
 /// developing alert is upgraded when its pattern confirms, so users see
-/// one alert per occurrence rather than one per evaluation.
+/// one alert per occurrence rather than one per evaluation. A new alert
+/// and a confirmation each notify the user, in the same transaction.
 pub async fn record_alert(
     db: &SqlitePool,
     monitor: &Monitor,
@@ -298,6 +315,14 @@ pub async fn record_alert(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            notification::insert(
+                &mut tx,
+                monitor.user_id,
+                Source::MarketAlert(id),
+                &notification_title(monitor, alert),
+                &alert.summary,
+            )
+            .await?;
             Recorded::Confirmed
         }
         Some(_) => Recorded::Duplicate,
@@ -331,6 +356,14 @@ pub async fn record_alert(
             .execute(&mut *tx)
             .await?;
             if result.rows_affected() == 1 {
+                notification::insert(
+                    &mut tx,
+                    monitor.user_id,
+                    Source::MarketAlert(result.last_insert_rowid()),
+                    &notification_title(monitor, alert),
+                    &alert.summary,
+                )
+                .await?;
                 Recorded::Created
             } else {
                 Recorded::Duplicate

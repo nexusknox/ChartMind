@@ -4,5 +4,6 @@ pub mod chart;
 pub mod conversation;
 pub mod custom_pattern;
 pub mod monitor;
+pub mod notification;
 pub mod session;
 pub mod user;
