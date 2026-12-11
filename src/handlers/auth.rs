@@ -193,6 +193,8 @@ pub async fn login(
     csrf.verify(&form.csrf_token)?;
 
     const INVALID: &str = "Incorrect email or password.";
+    const THROTTLED: &str =
+        "Too many failed attempts for this email address. Wait 15 minutes and try again.";
     let Ok(email) = user::normalize_email(&form.email) else {
         return render_login(
             &csrf,
@@ -201,6 +203,17 @@ pub async fn login(
             Some(INVALID),
         );
     };
+
+    if !state.login_throttle.allows(&email) {
+        tracing::warn!("login refused: too many failed attempts for one address");
+        return render_login(&csrf, StatusCode::TOO_MANY_REQUESTS, email, Some(THROTTLED));
+    }
+    // No password can be longer than registration allows; refuse long
+    // ones before spending a hash on them.
+    if form.password.chars().count() > user::MAX_PASSWORD_LEN {
+        state.login_throttle.record_failure(&email);
+        return render_login(&csrf, StatusCode::UNAUTHORIZED, email, Some(INVALID));
+    }
 
     // The same message and (roughly) the same time whether the email is
     // unknown or the password is wrong, so the form cannot be used to find
@@ -213,11 +226,17 @@ pub async fn login(
     let valid = password::verify_blocking(form.password, hash).await;
     match user {
         Some(user) if valid => {
+            state.login_throttle.record_success(&email);
             tracing::info!(user_id = user.id, "user logged in");
             start_session(&state, &headers, &user).await
         }
         _ => {
-            tracing::info!("failed login attempt");
+            state.login_throttle.record_failure(&email);
+            // The account id (never the email) helps spot guessing.
+            match &user {
+                Some(user) => tracing::warn!(user_id = user.id, "failed login: wrong password"),
+                None => tracing::info!("failed login: unknown email"),
+            }
             render_login(&csrf, StatusCode::UNAUTHORIZED, email, Some(INVALID))
         }
     }

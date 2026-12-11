@@ -4,8 +4,11 @@
 //! carry their own salt and parameters, so the parameters can be raised later
 //! without breaking existing accounts.
 
+use std::sync::OnceLock;
+
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
+use tokio::sync::Semaphore;
 
 /// A pre-computed hash checked when a login names an unknown email, so that
 /// response time does not reveal whether an account exists.
@@ -40,17 +43,41 @@ pub fn verify_dummy(password: &str) -> bool {
     false
 }
 
-/// Argon2 takes tens of milliseconds of CPU time by design. Running it on
-/// Tokio's blocking thread pool keeps it from stalling other requests.
-pub async fn hash_blocking(password: String) -> Result<String, HashError> {
-    tokio::task::spawn_blocking(move || hash(&password))
-        .await
-        .map_err(|err| HashError(err.to_string()))?
+/// Each Argon2 hash uses about 19 MiB of memory and tens of milliseconds
+/// of CPU time by design. At most this many run at once (one per CPU
+/// core, at least two); further logins wait their turn, so a burst of
+/// requests cannot exhaust memory.
+fn hashing_slots() -> &'static Semaphore {
+    static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        Semaphore::new(cores.max(2))
+    })
 }
 
-/// Blocking-pool version of [`verify`]; `None` checks against a dummy hash.
+/// Runs a hashing job on Tokio's blocking thread pool (so it does not stall
+/// other requests) once a hashing slot is free.
+async fn run_hashing<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, HashError> {
+    let _slot = hashing_slots()
+        .acquire()
+        .await
+        .map_err(|err| HashError(err.to_string()))?;
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|err| HashError(err.to_string()))
+}
+
+/// [`hash`] off the async threads, limited as described in
+/// [`hashing_slots`].
+pub async fn hash_blocking(password: String) -> Result<String, HashError> {
+    run_hashing(move || hash(&password)).await?
+}
+
+/// [`verify`] off the async threads; `None` checks against a dummy hash.
 pub async fn verify_blocking(password: String, stored_hash: Option<String>) -> bool {
-    tokio::task::spawn_blocking(move || match stored_hash {
+    run_hashing(move || match stored_hash {
         Some(hash) => verify(&password, &hash),
         None => verify_dummy(&password),
     })

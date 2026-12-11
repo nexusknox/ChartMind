@@ -19,6 +19,7 @@ use sqlx::SqlitePool;
 
 use crate::config::Config;
 use crate::market::MarketData;
+use crate::services::login_throttle::LoginThrottle;
 use crate::services::openai::OpenAiClient;
 
 /// Shared state handed to every request handler.
@@ -33,6 +34,8 @@ pub struct AppState {
     pub openai: OpenAiClient,
     /// Binance market data (candles, prices and the live stream).
     pub market: MarketData,
+    /// Failed login counts per email address.
+    pub login_throttle: Arc<LoginThrottle>,
 }
 
 impl AppState {
@@ -47,6 +50,7 @@ impl AppState {
             config: Arc::new(config),
             openai,
             market,
+            login_throttle: Arc::default(),
         })
     }
 }

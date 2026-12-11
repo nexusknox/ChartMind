@@ -323,6 +323,43 @@ async fn duplicate_emails_are_rejected_case_insensitively() {
 }
 
 #[tokio::test]
+async fn repeated_failed_logins_are_throttled_per_address() {
+    let mut client = Client::new("throttle").await;
+    client.register("a@example.com", PASSWORD, PASSWORD).await;
+    client.cookies.remove("chartmind_session");
+
+    for _ in 0..10 {
+        let res = client.login("A@example.com ", "not the password").await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    }
+    // Even the right password is refused for now...
+    let res = client.login("a@example.com", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(res.body.contains("Too many failed attempts"));
+    // ...the same way for an address with no account...
+    for _ in 0..10 {
+        client.login("nobody@example.com", PASSWORD).await;
+    }
+    let res = client.login("nobody@example.com", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    // ...while other accounts are unaffected.
+    client.register("b@example.com", PASSWORD, PASSWORD).await;
+    client.cookies.remove("chartmind_session");
+    let res = client.login("b@example.com", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    client.cleanup().await;
+}
+
+#[tokio::test]
+async fn overlong_login_passwords_are_refused() {
+    let mut client = Client::new("long-password").await;
+    let res = client.login("a@example.com", &"x".repeat(129)).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert!(res.body.contains("Incorrect email or password."));
+    client.cleanup().await;
+}
+
+#[tokio::test]
 async fn bad_logins_get_the_same_message() {
     let mut client = Client::new("bad-login").await;
     client.register("a@example.com", PASSWORD, PASSWORD).await;
