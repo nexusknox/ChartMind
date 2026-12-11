@@ -451,3 +451,14 @@ a.pill { text-decoration: none; }
 .preview-card { margin: 24px 0 16px; }
 .match-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; }
 .rules-card p + p { margin-top: 6px; }
+
+/* Alerts inbox. */
+.badge {
+  display: inline-block; min-width: 1.4em; padding: 0 6px; border-radius: 999px;
+  background: var(--warn); color: #111; font-size: 0.75rem; font-weight: 700; text-align: center; line-height: 1.5;
+}
+.alert-item.unread { border-left: 3px solid var(--warn); }
+.alert-title { font-size: 1.05rem; margin: 0; }
+.alert-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.button.small-button { padding: 6px 12px; font-size: 0.88rem; }
+.pager { display: flex; gap: 16px; align-items: center; justify-content: center; margin: 16px 0; }

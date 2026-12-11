@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="page-head page-head-row">
+  <div>
+    <h1>Alerts</h1>
+    <p class="muted">Patterns your monitors and custom patterns found. {% if unread == 0 %}No new alerts.{% else if unread == 1 %}1 new alert.{% else %}{{ unread }} new alerts.{% endif %}</p>
+  </div>
+  {% if showing_new %}{% if let Some(up_to) = newest_id %}
+  <form method="post" action="/notifications/read-all" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="up_to" value="{{ up_to }}">
+    <input type="hidden" name="show" value="{{ show }}">
+    <button type="submit" class="button secondary">Mark all as read</button>
+  </form>
+  {% endif %}{% endif %}
+</section>
+
+<nav class="interval-tabs" aria-label="Which alerts">
+  <a href="/notifications?show=new"{% if showing_new %} aria-current="page"{% endif %}>New{% if unread > 0 %} ({{ unread }}){% endif %}</a>
+  <a href="/notifications?show=all"{% if !showing_new %} aria-current="page"{% endif %}>All alerts</a>
+</nav>
+
+{% if let Some(m) = message %}
+<p class="flash" role="status">{{ m }}</p>
+{% endif %}
+
+{% if items.is_empty() %}
+<p class="card muted">
+  {% if showing_new %}You are all caught up. <a href="/notifications?show=all">Review previous alerts</a>.{% else %}No alerts yet. Set up <a href="/monitors">market monitors</a> or <a href="/custom-patterns">custom patterns</a>, and alerts appear here when they find something.{% endif %}
+</p>
+{% else %}
+<ul class="alert-list">
+  {% for n in items %}
+  <li class="card alert-item{% if !n.read %} unread{% endif %}">
+    <div class="alert-head">
+      <h2 class="alert-title">{% if !n.read %}<span class="pill warn">New</span> {% endif %}{{ n.title }}</h2>
+      <p class="muted small">{{ n.created }}</p>
+    </div>
+    <p class="muted small">{{ n.body }}</p>
+    <div class="alert-actions">
+      <form method="post" action="/notifications/{{ n.id }}/open" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button secondary small-button">{{ n.source_label }}</button>
+      </form>
+      <a class="button secondary small-button" href="{{ n.market_href }}">View {{ n.market }}</a>
+      {% if !n.read %}
+      <form method="post" action="/notifications/{{ n.id }}/read" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="show" value="{{ show }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        <button type="submit" class="link-button">Mark as read</button>
+      </form>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% if prev_href.is_some() || next_href.is_some() %}
+<nav class="pager" aria-label="Pages">
+  {% if let Some(href) = prev_href %}<a href="{{ href }}">Newer</a>{% endif %}
+  <span class="muted small">Page {{ page }} · {{ total }} alert{% if total != 1 %}s{% endif %}</span>
+  {% if let Some(href) = next_href %}<a href="{{ href }}">Older</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+
+<p class="notice">
+  Alerts describe price action that matched explicit rules. They are not trading signals or financial advice, and ChartMind never places trades.
+</p>
+{% endblock %}

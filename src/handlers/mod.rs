@@ -11,6 +11,7 @@ pub mod health;
 pub mod home;
 pub mod markets;
 pub mod monitors;
+pub mod notifications;
 pub mod patterns;
 
 use crate::auth::CsrfToken;
@@ -26,6 +27,8 @@ pub struct Nav {
     /// Whether to show the log in / register / log out links. Error pages
     /// do not know who is signed in, so they hide them.
     pub account_links: bool,
+    /// Unread notifications, shown next to the Alerts link.
+    pub unread_alerts: i64,
 }
 
 impl Nav {
@@ -34,6 +37,7 @@ impl Nav {
             email: user.map(|u| u.email.clone()),
             csrf_token: csrf.as_str().to_owned(),
             account_links: true,
+            unread_alerts: user.map_or(0, |u| u.unread_alerts),
         }
     }
 
@@ -42,6 +46,7 @@ impl Nav {
             email: None,
             csrf_token: String::new(),
             account_links: false,
+            unread_alerts: 0,
         }
     }
 }

@@ -13,7 +13,8 @@ use tracing::Level;
 use crate::AppState;
 use crate::auth::csrf_protect;
 use crate::handlers::{
-    auth, charts, custom_patterns, dashboard, health, home, markets, monitors, patterns,
+    auth, charts, custom_patterns, dashboard, health, home, markets, monitors, notifications,
+    patterns,
 };
 
 /// Builds the application router. `static_dir` holds the CSS and
@@ -74,6 +75,13 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
             "/custom-patterns/{id}/delete",
             post(custom_patterns::delete),
         )
+        .route("/notifications", get(notifications::list))
+        .route(
+            "/notifications/read-all",
+            post(notifications::mark_all_read),
+        )
+        .route("/notifications/{id}/read", post(notifications::mark_read))
+        .route("/notifications/{id}/open", post(notifications::open))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(home::not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))

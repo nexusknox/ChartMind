@@ -37,10 +37,15 @@ pub async fn create(db: &SqlitePool, user_id: i64) -> Result<String, sqlx::Error
     Ok(token)
 }
 
-/// Returns the user owning an unexpired session, if any.
+/// Returns the user owning an unexpired session, if any, with their
+/// unread notification count (one indexed lookup, so every page can show
+/// it without a second query).
 pub async fn find_user(db: &SqlitePool, token: &str) -> Result<Option<User>, sqlx::Error> {
     sqlx::query_as::<_, User>(
-        "SELECT users.id, users.email FROM sessions \
+        "SELECT users.id, users.email, \
+         (SELECT COUNT(*) FROM notifications n \
+          WHERE n.user_id = users.id AND n.read_at IS NULL) AS unread_alerts \
+         FROM sessions \
          JOIN users ON users.id = sessions.user_id \
          WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
     )

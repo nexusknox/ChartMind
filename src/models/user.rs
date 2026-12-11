@@ -12,6 +12,10 @@ const MAX_EMAIL_LEN: usize = 254;
 pub struct User {
     pub id: i64,
     pub email: String,
+    /// Unread notifications when the user was loaded for this request
+    /// (shown in the page header). Zero where it is not loaded.
+    #[sqlx(default)]
+    pub unread_alerts: i64,
 }
 
 /// Trims and lowercases an email address, then checks it looks usable.
@@ -92,7 +96,16 @@ pub async fn find_credentials(
             .bind(email)
             .fetch_optional(db)
             .await?;
-    Ok(row.map(|(id, email, hash)| (User { id, email }, hash)))
+    Ok(row.map(|(id, email, hash)| {
+        (
+            User {
+                id,
+                email,
+                unread_alerts: 0,
+            },
+            hash,
+        )
+    }))
 }
 
 #[cfg(test)]
