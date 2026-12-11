@@ -90,6 +90,10 @@ impl Client {
         &self.state.db
     }
 
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.cookies.get(name).map(String::as_str)
+    }
+
     pub fn forget_cookie(&mut self, name: &str) {
         self.cookies.remove(name);
     }
